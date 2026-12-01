@@ -76,7 +76,7 @@ import { getAll as getAllContacts } from './contacts.ts';
 import { artifactsRouter } from './artifacts/artifacts.routes.ts';
 import { setSharedFileHeaders } from './share-file.ts';
 import { ownerRouter } from './security/owner-routes.ts';
-import { handleArtifactToolUse, createArtifactTap } from './artifacts/artifacts.handler.ts';
+import { createArtifactTap } from './artifacts/artifacts.handler.ts';
 import { registerEngine } from './engine/index.ts';
 import { subscribeEvent } from './events/bus.ts';
 import type { AgentEngine } from './engine/types.ts';
@@ -1565,6 +1565,7 @@ async function runStream(ws: WebSocket, session: WsSession, sid: string, promptT
   let assistantText = '';
   let thinkingText = '';
   const assistantBlocks: ConvBlock[] = [];
+  const artifactTap = createArtifactTap(sid, (e) => send(ws, e));
   let saved = false;
 
   const collectPartialBlocks = () => [
@@ -1651,19 +1652,16 @@ async function runStream(ws: WebSocket, session: WsSession, sid: string, promptT
         }
         assistantBlocks.push({ type: 'tool_use', tool: event.tool, toolUseId: event.toolUseId, input: event.input });
         broadcast({ type: 'session_stream', sessionId: sid, event: { type: 'tool_use', tool: event.tool, toolUseId: event.toolUseId, input: event.input } }, ws);
-        const artifactEvent = handleArtifactToolUse(sid, event.tool, event.input);
-        if (artifactEvent) send(ws, artifactEvent);
+        artifactTap(event);
       } else if (event.type === 'tool_use_input') {
         const existing = assistantBlocks.find((b: any) => b.type === 'tool_use' && b.toolUseId === event.toolUseId) as any;
         if (existing) existing.input = event.input;
         broadcast({ type: 'session_stream', sessionId: sid, event: { type: 'tool_use_input', toolUseId: event.toolUseId, input: event.input } }, ws);
-        if (existing?.tool) {
-          const artifactEvent = handleArtifactToolUse(sid, existing.tool, event.input);
-          if (artifactEvent) send(ws, artifactEvent);
-        }
+        artifactTap(event);
       } else if (event.type === 'tool_result') {
         assistantBlocks.push({ type: 'tool_result', toolUseId: event.toolUseId, output: event.output });
         broadcast({ type: 'session_stream', sessionId: sid, event: { type: 'tool_result', toolUseId: event.toolUseId, output: event.output } }, ws);
+        artifactTap(event);
       } else if (event.type === 'tool_result_image') {
         assistantBlocks.push({ type: 'image', src: event.dataUrl });
         broadcast({ type: 'session_stream', sessionId: sid, event: { type: 'tool_result_image', toolUseId: event.toolUseId, dataUrl: event.dataUrl } }, ws);

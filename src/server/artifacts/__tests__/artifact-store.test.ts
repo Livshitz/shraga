@@ -87,11 +87,44 @@ describe('createArtifactTap (API / wake turns register artifacts too)', () => {
     const emitted: any[] = [];
     const tap = createArtifactTap(sid, (e) => emitted.push(e));
     const html = '<!-- artifact: {"title": "Review", "dimensions": [800, 600]} --><html><body>hi</body></html>';
-    tap({ type: 'tool_use', tool: 'Write', toolUseId: 't1', input: {} });          // partial input: nothing yet
+    tap({ type: 'tool_use', tool: 'Write', toolUseId: 't1', input: {} });          // partial input
     tap({ type: 'tool_use_input', toolUseId: 't1', input: { file_path: '/tmp/x-review.html', content: html } });
+    expect(emitted).toHaveLength(0);                                                 // registers on the result, once
+    tap({ type: 'tool_result', toolUseId: 't1', output: 'ok' });
     tap({ type: 'tool_use', tool: 'Bash', toolUseId: 't2', input: { command: 'ls' } }); // ignored
+    tap({ type: 'tool_result', toolUseId: 't2', output: '' });
     expect(emitted).toHaveLength(1);
     expect(emitted[0]).toMatchObject({ type: 'artifact', sessionId: sid, title: 'Review', dimensions: [800, 600] });
     expect(listArtifacts(sid).map((a: any) => a.title)).toEqual(['Review']);
+  });
+
+  test('an Edit is served with ITS change (not one edit behind); a re-Write of the same file updates, never duplicates', async () => {
+    const { writeFileSync, readFileSync } = await import('node:fs');
+    const { createArtifactTap } = await import('../artifacts.handler.ts');
+    const { listArtifacts, getArtifactHtml } = await import('../artifacts.service.ts');
+    const dir = mkdtempSync(path.join(tmpdir(), 'arttap-'));
+    const file = path.join(dir, 'page.html');
+    const sid = `api-edit-${Date.now()}`;
+    const tap = createArtifactTap(sid, () => {});
+    try {
+      const v1 = '<!-- artifact: {"title": "P", "dimensions": [10, 10]} --><p>one</p>';
+      writeFileSync(file, v1);
+      tap({ type: 'tool_use', tool: 'Write', toolUseId: 'w1', input: { file_path: file, content: v1 } });
+      tap({ type: 'tool_result', toolUseId: 'w1', output: 'ok' });
+      const id = listArtifacts(sid)[0].id;
+
+      // Edit: the stream announces it BEFORE the tool writes the file; the write lands, then the result.
+      tap({ type: 'tool_use', tool: 'Edit', toolUseId: 'e1', input: { file_path: file, old_string: 'one', new_string: 'two' } });
+      writeFileSync(file, readFileSync(file, 'utf-8').replace('one', 'two'));
+      tap({ type: 'tool_result', toolUseId: 'e1', output: 'updated' });
+      expect(getArtifactHtml(sid, id)).toContain('<p>two</p>');
+
+      const v3 = v1.replace('one', 'three');
+      writeFileSync(file, v3);
+      tap({ type: 'tool_use', tool: 'Write', toolUseId: 'w2', input: { file_path: file, content: v3 } });
+      tap({ type: 'tool_result', toolUseId: 'w2', output: 'ok' });
+      expect(listArtifacts(sid)).toHaveLength(1);
+      expect(getArtifactHtml(sid, id)).toContain('<p>three</p>');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

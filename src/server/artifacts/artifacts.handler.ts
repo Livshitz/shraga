@@ -33,19 +33,24 @@ export function handleArtifactToolUse(sessionId: string, tool: string, input: un
 }
 
 /**
- * Stream tap for turns that don't run through the web-socket loop (API/MCP turns, background-job
- * and poll wakes). Without it those turns wrote artifact files that never registered. Tracks
- * toolUseId → tool so a late `tool_use_input` (full input) is handled like the WS path does.
+ * Stream tap — the ONE place turn streams register artifacts (WS, API/MCP, background-job/poll
+ * wakes). Write carries the full content in its input, so it registers on the input. Edit only
+ * changes the file when the tool RUNS, so it is handled on its tool_result: re-reading the file at
+ * input time served the page one edit behind.
  */
 export function createArtifactTap(sessionId: string, emit: (ev: object) => void): (ev: any) => void {
-  const tools = new Map<string, string>();
+  const calls = new Map<string, { tool: string; input: unknown }>();
+  const run = (tool: string, input: unknown) => { const out = handleArtifactToolUse(sessionId, tool, input); if (out) emit(out); };
   return (ev: any) => {
-    let tool: string | undefined;
-    if (ev?.type === 'tool_use') { tool = ev.tool; if (ev.toolUseId) tools.set(ev.toolUseId, ev.tool); }
-    else if (ev?.type === 'tool_use_input') tool = tools.get(ev.toolUseId);
-    if (tool !== 'Write' && tool !== 'Edit') return;
-    const out = handleArtifactToolUse(sessionId, tool, ev.input);
-    if (out) emit(out);
+    if (ev?.type === 'tool_use' || ev?.type === 'tool_use_input') {
+      const tool = ev.type === 'tool_use' ? ev.tool : calls.get(ev.toolUseId)?.tool;
+      if (tool === 'Write' || tool === 'Edit') calls.set(ev.toolUseId, { tool, input: ev.input });
+    } else if (ev?.type === 'tool_result') {
+      // Once per call, with the final input, after the file is on disk.
+      const c = calls.get(ev.toolUseId);
+      calls.delete(ev.toolUseId);
+      if (c) run(c.tool, c.input);
+    }
   };
 }
 
@@ -59,8 +64,10 @@ function handleWrite(sessionId: string, input: unknown): object | null {
   const title = meta.title || 'Untitled';
   const dimensions = meta.dimensions || [1080, 1080];
 
-  if (meta.id) {
-    const updated = updateArtifact(sessionId, meta.id, { html: inp.content, title, dimensions });
+  // Same artifact when the meta names its id, or the same file is rewritten — never a duplicate.
+  const targetId = meta.id ?? findByFilePath(sessionId, inp.file_path)?.id;
+  if (targetId) {
+    const updated = updateArtifact(sessionId, targetId, { html: inp.content, title, dimensions });
     if (updated) return emitEvent(sessionId, updated);
   }
 
