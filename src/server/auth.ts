@@ -51,16 +51,35 @@ export const LOCAL_TOKEN_TTL = 30 * 24 * 3600;
 /** Server secret for signing scoped internal tokens — stable per startup. */
 const INTERNAL_SECRET = process.env.INTERNAL_API_TOKEN || randomBytes(32).toString('hex');
 process.env.INTERNAL_API_TOKEN = INTERNAL_SECRET;
+/** Key for signed claims. Must survive restarts (INTERNAL_SECRET is random per start when the env var
+ *  is unset, which signed everyone out of artifact pages on every deploy): persisted under sessions/
+ *  (gitignored by data-sync; shared by blue-green twins on one DATA_DIR). */
+let claimsKey: string | null = null;
+function claimsSecret(): string {
+  if (claimsKey) return claimsKey;
+  const p = dataPath('sessions/.claims-secret');
+  try { claimsKey = readFileSync(p, 'utf-8').trim(); } catch { /* first use: create below */ }
+  if (!claimsKey) {
+    claimsKey = randomBytes(32).toString('hex');
+    try { mkdirSync(dataPath('sessions'), { recursive: true }); writeFileSync(p, claimsKey, { mode: 0o600, flag: 'wx' }); }
+    catch (e: any) {
+      // A twin may have created it first: use theirs. Anything else: log, keep the in-memory key for this process.
+      try { claimsKey = readFileSync(p, 'utf-8').trim() || claimsKey; } catch { console.error('[auth] claims secret not persisted:', e.message); }
+    }
+  }
+  return claimsKey;
+}
+
 /** Short signed claims (`<b64url json>.<hmac>`) with a purpose tag (domain separation) and expiry.
  *  Used for the artifact-page sign-in cookie and the per-page pass. Not for anything long-lived. */
 export function signClaims(purpose: string, claims: Record<string, unknown>, ttlSec: number): string {
   const body = Buffer.from(JSON.stringify({ ...claims, iat: nowSec(), exp: nowSec() + ttlSec })).toString('base64url');
-  return `${body}.${createHmac('sha256', INTERNAL_SECRET).update(`${purpose}:${body}`).digest('base64url')}`;
+  return `${body}.${createHmac('sha256', claimsSecret()).update(`${purpose}:${body}`).digest('base64url')}`;
 }
 export function verifyClaims<T = Record<string, unknown>>(purpose: string, token: string | undefined): (T & { iat: number; exp: number }) | null {
   if (!token) return null;
   const [body, sig] = token.split('.');
-  if (!body || !sig || !hmacEq(sig, createHmac('sha256', INTERNAL_SECRET).update(`${purpose}:${body}`).digest('base64url'))) return null;
+  if (!body || !sig || !hmacEq(sig, createHmac('sha256', claimsSecret()).update(`${purpose}:${body}`).digest('base64url'))) return null;
   try {
     const c = JSON.parse(Buffer.from(body, 'base64url').toString());
     return typeof c.exp === 'number' && c.exp > nowSec() ? c : null;

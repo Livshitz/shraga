@@ -17,8 +17,23 @@ export type BridgeConfig = { api: string; pass: string | null; viewer: Pick<View
 const BRIDGE_JS = `(function(){
 if (window.shraga) return;
 var C = window.__SHRAGA__ || {}; try { delete window.__SHRAGA__; } catch (e) {}
+// The sign-in bar appears only when the page actually tries to use its data (checks shraga.available or
+// calls a method) without a sign-in, so pages that never use shraga (dashboards) are untouched.
+var signinShown = false;
+function needSignin() {
+  if (signinShown || C.pass || !C.access || C.access.mode === 'public') return;
+  signinShown = true;
+  var show = function () {
+    var b = document.createElement('div');
+    b.setAttribute('data-shraga-signin', '');
+    b.style.cssText = 'position:sticky;top:0;z-index:2147483647;padding:10px 14px;background:#1f2937;color:#fff;font:14px system-ui,sans-serif';
+    b.innerHTML = 'This page is for Shraga users. <a target="_top" style="color:#93c5fd" href="' + C.signInUrl + '">Sign in to respond</a>';
+    document.body.insertBefore(b, document.body.firstChild);
+  };
+  document.body ? show() : document.addEventListener('DOMContentLoaded', show);
+}
 function call(method, path, body) {
-  if (!C.pass) return Promise.reject(new Error('sign in to Shraga to use this page'));
+  if (!C.pass) { needSignin(); return Promise.reject(new Error('sign in to Shraga to use this page')); }
   var o = { method: method, headers: { 'x-page-pass': C.pass } };
   if (body !== undefined) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
   var p = fetch(C.api + path, o).then(function (r) {
@@ -38,7 +53,8 @@ function toast(msg, bad) {
 }
 var enc = encodeURIComponent;
 window.shraga = {
-  available: !!C.pass, viewer: C.viewer || null, access: C.access || null, signInUrl: C.signInUrl,
+  get available() { if (!C.pass) needSignin(); return !!C.pass; },
+  viewer: C.viewer || null, access: C.access || null, signInUrl: C.signInUrl,
   entries: function () { return call('GET', '').then(function (r) { return r.shared || []; }); },
   load: function () { return this.entries().then(function (es) { var o = {}; es.forEach(function (e) { o[e.key] = e.value; }); return o; }); },
   save: function (key, value) { return call('PUT', '/shared/' + enc(key), { value: value }); },
@@ -48,15 +64,6 @@ window.shraga = {
   responses: function () { return call('GET', '').then(function (r) { return r.responses || []; }); },
   notify: function (message) { return call('POST', '/notify', { message: message }); }
 };
-if (!C.pass && C.access && C.access.mode !== 'public') {
-  document.addEventListener('DOMContentLoaded', function () {
-    var b = document.createElement('div');
-    b.setAttribute('data-shraga-signin', '');
-    b.style.cssText = 'position:sticky;top:0;z-index:2147483647;padding:10px 14px;background:#1f2937;color:#fff;font:14px system-ui,sans-serif';
-    b.innerHTML = 'This page is for Shraga users. <a target="_top" style="color:#93c5fd" href="' + C.signInUrl + '">Sign in to respond</a>';
-    document.body.insertBefore(b, document.body.firstChild);
-  });
-}
 })();`;
 
 function tag(cfg: BridgeConfig): string {

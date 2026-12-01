@@ -57,6 +57,36 @@ describe('responses', () => {
   });
 });
 
+describe('sign-in survives a restart', () => {
+  test('the claims key is persisted under sessions/ (a pass signed before a restart still verifies after)', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { dataPath } = await import('../../paths.ts');
+    const p = issuePass('s9', 'a9', { kind: 'anon', who: 'anon:z' });
+    const key = readFileSync(dataPath('sessions/.claims-secret'), 'utf-8').trim();
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    // Simulate a fresh process: a new module instance reads the same key from disk.
+    const fresh = await import(`../artifact-access.ts?restart=${Date.now()}`);
+    expect(fresh.verifyPass(p, 's9', 'a9')).toMatchObject({ who: 'anon:z' });
+  });
+});
+
+describe('sign-in bar', () => {
+  const run = (touch: (s: any) => void) => {
+    const js = /<script data-shraga-bridge>([\s\S]*?)<\/script>/.exec(injectBridge('<head></head>', { api: '/x', pass: null, viewer: null, access: { mode: 'signed-in', publicRead: 'own' }, signInUrl: '/?return=x' }))![1];
+    const inserted: any[] = [];
+    const doc: any = { body: { firstChild: null, insertBefore: (el: any) => inserted.push(el) }, createElement: () => ({ setAttribute() {}, style: {} }), addEventListener() {} };
+    const win: any = {};
+    new Function('window', 'document', 'fetch', js)(win, doc, () => Promise.reject(new Error('no')));
+    touch(win.shraga);
+    return inserted.length;
+  };
+  test('stays hidden on pages that never use shraga; shows once when a page checks or calls it', async () => {
+    expect(run(() => {})).toBe(0);
+    expect(run((s) => s.available)).toBe(1);
+    expect(run((s) => { s.load().catch(() => {}); s.save('k', 1).catch(() => {}); })).toBe(1);
+  });
+});
+
 describe('injected page config', () => {
   test('config is JSON-escaped so a value cannot close the script tag; no redirect into the app', () => {
     const out = injectBridge('<head></head>', { api: '/x', pass: 'p', viewer: { kind: 'user', who: '</script><b>x' }, access: { mode: 'signed-in', publicRead: 'own' }, signInUrl: '/' });
