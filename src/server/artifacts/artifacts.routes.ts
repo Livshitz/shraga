@@ -15,29 +15,44 @@ artifactsRouter.get('/api/artifacts/:sid', requireAuth, (req: Request<{ sid: str
   res.json(artifacts);
 });
 
-// No auth to VIEW (session ids are unguessable). Served sandboxed — an opaque origin, so a page's code
-// can never reach the Shraga app's login on this domain — with a pass for this viewer embedded.
-artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: string }>, res) => {
+// Serving a page. "signed-in" pages (the default) open ONLY for Shraga users: a viewer without the
+// Shraga sign-in cookie is sent to sign in and straight back. Agent/API callers (internal token,
+// API key) pass via requireAuth. "public" pages open for anyone. A pass for the viewer is embedded.
+artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: string }>, res, next) => {
   const { sid, id } = req.params;
   const html = getArtifactHtml(sid, id);
   if (!html) return res.sendStatus(404);
   const access = accessOf(html);
   const viewer = viewerFor(req, res, access);
+  const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
+  const signInUrl = `${proto}://${req.get('host')}/?return=${encodeURIComponent(`/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}`)}`;
+  if (!viewer && access.mode !== 'public') {
+    if (req.get('x-internal-token') || req.get('authorization')) return void requireAuth(req as any, res, () => servePage(req, res, html, access, null, signInUrl));
+    res.setHeader('Cache-Control', 'no-store');
+    // Inside a frame (Shraga's panel before its sign-in call landed) don't load the whole app in the frame.
+    if (req.get('sec-fetch-dest') === 'iframe') return void res.status(401).type('html').send(`<p style="font:14px system-ui;padding:16px">Sign in to Shraga to see this page. <a target="_top" href="${signInUrl}">Sign in</a></p>`);
+    return res.redirect(302, signInUrl);
+  }
+  servePage(req, res, html, access, viewer, signInUrl);
+  void next;
+});
+
+function servePage(req: Request, res: Response, html: string, access: ReturnType<typeof accessOf>, viewer: ReturnType<typeof viewerFor>, signInUrl: string) {
+  const { sid, id } = req.params as { sid: string; id: string };
   // Opt-in only ("sandbox": true in the artifact line): a sandboxed page gets an opaque origin, which
   // breaks pages that need the real origin — Google sign-in, localStorage (the App Funnel dashboard broke
   // when this was the default, 0.1.177). The data API works either way (pass-based, CORS-open).
   if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
   res.setHeader('Cache-Control', 'no-store'); // the page carries a per-viewer pass
-  const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
   res.type('html').send(injectBridge(html, {
     api: `/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}/page`,
     pass: viewer ? issuePass(sid, id, viewer) : null,
     viewer: viewer ? { kind: viewer.kind, who: viewer.who } : null,
     access,
     // After sign-in the app comes straight back to this page (App.tsx honours ?return=/api/artifacts/…).
-    signInUrl: `${proto}://${req.get('host')}/?return=${encodeURIComponent(`/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}`)}`,
+    signInUrl,
   }));
-});
+}
 
 artifactsRouter.get('/api/artifacts/:sid/:id/meta', requireAuth, (req: Request<{ sid: string; id: string }>, res) => {
   const artifact = getArtifact(req.params.sid, req.params.id);
