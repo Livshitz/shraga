@@ -19,6 +19,17 @@ describe('per-page access setting', () => {
     expect(rights(anon, { mode: 'public', publicRead: 'all' })).toMatchObject({ readShared: true, readAllResponses: true, writeShared: false, notify: false });
     expect(rights(anon, { mode: 'signed-in', publicRead: 'own' }).submit).toBe(false); // page switched back to private
   });
+
+  test('publicWrite: an open board anyone may edit — only on public pages, never notify', () => {
+    const anon = { sid: 's', aid: 'a', kind: 'anon' as const, who: 'anon:1' };
+    const open = accessOf('<!-- artifact: {"access":"public","publicWrite":true} -->');
+    expect(open).toEqual({ mode: 'public', publicRead: 'own', publicWrite: true });
+    expect(rights(anon, open)).toMatchObject({ readShared: true, writeShared: true, notify: false });
+    // publicWrite on a signed-in page is ignored
+    const closed = accessOf('<!-- artifact: {"publicWrite":true} -->');
+    expect(closed).toEqual({ mode: 'signed-in', publicRead: 'own' });
+    expect(rights(anon, closed).writeShared).toBe(false);
+  });
 });
 
 describe('page pass', () => {

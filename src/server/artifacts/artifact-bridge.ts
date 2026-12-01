@@ -21,9 +21,20 @@ function call(method, path, body) {
   if (!C.pass) return Promise.reject(new Error('sign in to Shraga to use this page'));
   var o = { method: method, headers: { 'x-page-pass': C.pass } };
   if (body !== undefined) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
-  return fetch(C.api + path, o).then(function (r) {
+  var p = fetch(C.api + path, o).then(function (r) {
     return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
   });
+  if (method !== 'GET') p.then(function () { toast('Saved ✓', false); }, function (e) { toast('Not saved: ' + e.message, true); });
+  return p;
+}
+// A small built-in save indicator, so every page shows that changes were kept.
+var tEl, tTimer;
+function toast(msg, bad) {
+  if (!document.body) return;
+  if (!tEl) { tEl = document.createElement('div'); tEl.setAttribute('data-shraga-toast', ''); document.body.appendChild(tEl); }
+  tEl.textContent = msg;
+  tEl.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;padding:6px 12px;border-radius:999px;font:13px system-ui,sans-serif;color:#fff;background:' + (bad ? '#b91c1c' : '#15803d') + ';opacity:1;transition:opacity .4s';
+  clearTimeout(tTimer); tTimer = setTimeout(function () { tEl.style.opacity = '0'; }, bad ? 5000 : 1500);
 }
 var enc = encodeURIComponent;
 window.shraga = {
@@ -42,7 +53,7 @@ if (!C.pass && C.access && C.access.mode !== 'public') {
     var b = document.createElement('div');
     b.setAttribute('data-shraga-signin', '');
     b.style.cssText = 'position:sticky;top:0;z-index:2147483647;padding:10px 14px;background:#1f2937;color:#fff;font:14px system-ui,sans-serif';
-    b.innerHTML = 'Sign in to Shraga to respond on this page. <a target="_blank" rel="noopener" style="color:#93c5fd" href="' + C.signInUrl + '">Sign in</a>, then reload this page.';
+    b.innerHTML = 'This page is for Shraga users. <a target="_top" style="color:#93c5fd" href="' + C.signInUrl + '">Sign in to respond</a>';
     document.body.insertBefore(b, document.body.firstChild);
   });
 }

@@ -12,6 +12,11 @@ export interface ArtifactMeta {
   access?: 'signed-in' | 'public';
   /** Public pages: what an anonymous visitor may read — 'own' (default: only their own response) or 'all'. */
   publicRead?: 'own' | 'all';
+  /** Public pages: let anonymous visitors edit shared values too (an open team board). Default false. */
+  publicWrite?: boolean;
+  /** Serve the page sandboxed (opaque origin: its code can't reach the Shraga app's login on this domain).
+   *  Opt-in: it breaks pages that need the real origin (Google sign-in, localStorage). */
+  sandbox?: boolean;
 }
 
 export function parseMeta(html: string): ArtifactMeta | null {

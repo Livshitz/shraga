@@ -50,7 +50,7 @@ Example: `<!-- artifact: {"title": "Pick a name", "dimensions": [800, 1000], "ac
 
 - Team review boards → shared values (`save`/`load`), save on change, plus one "Send to Shraga" button (`notify`). Forms/surveys/votes → `submit`.
 - Read everything when woken: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries, responses }` (external callers: MCP `get_artifacts_data`). Write a status back with PUT `.../data/<key>` `{ "value": … }`.
-- The page runs sandboxed (no cookies, no localStorage, no access to the Shraga app) — keep all state in `shraga`.
+- Keep page state in `shraga` (not localStorage): it is shared, durable and readable by you. Add `"sandbox": true` to the artifact line for pages that need no Google sign-in or localStorage: the page then runs isolated from the Shraga app on this domain. The `shraga` data calls work either way.
 - Write the page with the `Write` tool (or `Edit` it): that is what registers it. A file written by a script is not registered.
 
 ## Visual Feedback

@@ -5,6 +5,7 @@ import { getArtifact, getArtifactHtml, listArtifacts } from './artifacts.service
 import { artifactStore } from './artifact-store.ts';
 import { injectBridge } from './artifact-bridge.ts';
 import { notifyFromArtifact } from './artifact-notify.ts';
+import { parseMeta } from './artifacts.handler.ts';
 import { accessOf, clearPageCookie, issuePass, rights, setPageCookie, verifyPass, viewerFor, type PassClaims } from './artifact-access.ts';
 
 export const artifactsRouter = Router();
@@ -22,7 +23,10 @@ artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: 
   if (!html) return res.sendStatus(404);
   const access = accessOf(html);
   const viewer = viewerFor(req, res, access);
-  res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
+  // Opt-in only ("sandbox": true in the artifact line): a sandboxed page gets an opaque origin, which
+  // breaks pages that need the real origin — Google sign-in, localStorage (the App Funnel dashboard broke
+  // when this was the default, 0.1.177). The data API works either way (pass-based, CORS-open).
+  if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
   res.setHeader('Cache-Control', 'no-store'); // the page carries a per-viewer pass
   const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
   res.type('html').send(injectBridge(html, {
@@ -30,7 +34,8 @@ artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: 
     pass: viewer ? issuePass(sid, id, viewer) : null,
     viewer: viewer ? { kind: viewer.kind, who: viewer.who } : null,
     access,
-    signInUrl: `${proto}://${req.get('host')}/`,
+    // After sign-in the app comes straight back to this page (App.tsx honours ?return=/api/artifacts/…).
+    signInUrl: `${proto}://${req.get('host')}/?return=${encodeURIComponent(`/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}`)}`,
   }));
 });
 
@@ -74,7 +79,7 @@ const anonWrites = new Map<string, number[]>();
 function anonBudgetOk(who: string): boolean {
   const now = Date.now();
   const recent = (anonWrites.get(who) ?? []).filter(t => now - t < 60_000);
-  if (recent.length >= 20) return false;
+  if (recent.length >= 60) return false;
   recent.push(now); anonWrites.set(who, recent);
   if (anonWrites.size > 10_000) anonWrites.clear(); // bounded memory
   return true;
@@ -95,6 +100,7 @@ artifactsRouter.get('/api/artifacts/:sid/:id/page', cors, (req: PageReq, res) =>
 artifactsRouter.put('/api/artifacts/:sid/:id/page/shared/:key', cors, (req: PageReq, res) => {
   const c = page(req, res); if (!c) return;
   if (!c.r.writeShared) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  if (c.pass.kind === 'anon' && !anonBudgetOk(c.pass.who)) return void res.status(429).json({ error: 'too many changes, try again in a minute' });
   try { res.json(artifactStore().set(req.params.sid, req.params.id, req.params.key!, req.body?.value, c.pass.who)); }
   catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
@@ -102,6 +108,7 @@ artifactsRouter.put('/api/artifacts/:sid/:id/page/shared/:key', cors, (req: Page
 artifactsRouter.delete('/api/artifacts/:sid/:id/page/shared/:key', cors, (req: PageReq, res) => {
   const c = page(req, res); if (!c) return;
   if (!c.r.writeShared) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  if (c.pass.kind === 'anon' && !anonBudgetOk(c.pass.who)) return void res.status(429).json({ error: 'too many changes, try again in a minute' });
   res.json({ deleted: artifactStore().delete(req.params.sid, req.params.id, req.params.key, c.pass.who) });
 });
 
