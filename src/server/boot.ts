@@ -76,7 +76,7 @@ import { getAll as getAllContacts } from './contacts.ts';
 import { artifactsRouter } from './artifacts/artifacts.routes.ts';
 import { setSharedFileHeaders } from './share-file.ts';
 import { ownerRouter } from './security/owner-routes.ts';
-import { handleArtifactToolUse } from './artifacts/artifacts.handler.ts';
+import { handleArtifactToolUse, createArtifactTap } from './artifacts/artifacts.handler.ts';
 import { registerEngine } from './engine/index.ts';
 import { subscribeEvent } from './events/bus.ts';
 import type { AgentEngine } from './engine/types.ts';
@@ -727,7 +727,9 @@ async function runChatTurn(
   setRunStatus(sid, 'running', 'web');
 
   let stopReason: string | undefined;
+  const artifactTap = createArtifactTap(sid, (e) => emitToSession(sid, e));
   const onEvent = (ev: WsEvent) => {
+    artifactTap(ev);
     // consumeStream() drops the `done` event's stopReason, so every non-WS transport lost the fact
     // that the turn was TRUNCATED and returned the partial answer as if it were complete.
     if (ev.type === 'done') stopReason = (ev as any).stopReason;
@@ -1370,7 +1372,7 @@ initPolls({
       // turn that dispatched a worker was indistinguishable from one that only claimed to.
       return await consumeStream(
         streamChat({ principal: fromInternal({ uid, email: userEmail, lane: 'wake' }), prompt, sessionId, uid, userEmail, mcpServers: getMcpConfig(uid), abortController, onPermissionRequest: async () => ({ allow: true }), scheduled: isScheduledSession(sessionId) }),
-        undefined,
+        createArtifactTap(sessionId, (e) => emitToSession(sessionId, e)),
         {
           maxResultChars: STREAMED_RESULT_MAX,
           onDelta: (event) => broadcast({ type: 'session_stream', sessionId, event }),

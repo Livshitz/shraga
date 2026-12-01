@@ -62,6 +62,9 @@ Optional bridge env: `MCP_BRIDGE_TIMEOUT_MS` (protocol calls, default 60s) and `
 | `get_downtime` | "What did I miss?" — outage ranges + missed schedule windows + Slack backfill (reports/proposes only, fires nothing) |
 | `post_chat` | Talk to the agent — conversational, multi-turn via sessionId |
 | `get_config` | Read agent configuration |
+| `get_artifacts_data` | Read what an artifact page saved (ranks, picks, comments…) |
+| `put_artifacts_data` | Write one key of an artifact page's data |
+| `post_artifacts_data_delete` | Delete one key (or all) of an artifact page's data |
 
 ## Source
 

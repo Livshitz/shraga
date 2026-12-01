@@ -28,6 +28,23 @@ The system detects this comment, registers the artifact, and shows it in a live 
 
 The artifact ID is returned to you after creation. Always include it when doing a full rewrite.
 
+## Interactive Pages: Saving Data + "Send to Shraga"
+
+Every served artifact gets a `shraga` object (the page runs in a sandbox with no storage, so it saves through the Shraga app, as the signed-in viewer). Use it for review boards, polls, rank/pick/comment forms, trackers:
+
+```js
+const data = await shraga.load();          // { key: value } saved so far, shared by everyone who can see this conversation
+await shraga.save('rank:B', 1);            // any JSON value, one key at a time (each write records who made it)
+await shraga.remove('rank:B');
+await shraga.notify('B: hook angrier');    // wakes you in this conversation with the message (saves alone never wake you)
+```
+
+- Save on change (no "Save" button needed); add one explicit "Send to Shraga" button that calls `notify` with a short summary.
+- When woken, read the data: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries: [{ key, value, updatedBy, updatedAt }] }`. External callers use the MCP tools `get_artifacts_data` / `put_artifacts_data`.
+- To show the reviewers a status, write a key back (PUT `.../data/<key>` with `{ "value": … }`), and render it from `load()`.
+- `shraga.available` is false when the page is opened as a bare URL outside Shraga; calls then reject, so render a read-only view.
+- Write the page with the `Write` tool (or `Edit` it): that is what registers it. A file written by a script is not registered.
+
 ## Visual Feedback
 
 After creating or updating an artifact, export a screenshot to verify the visual result:

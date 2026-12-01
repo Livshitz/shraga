@@ -34,6 +34,8 @@ export function useArtifacts(sessionId: string | undefined, getToken?: () => Pro
   const handleArtifactEvent = useCallback((event: ServerEvent) => {
     if (event.type !== 'artifact') return;
     const e = event as any;
+    // Artifact events are broadcast (API/wake turns emit via the session bus) — ignore other sessions'.
+    if (e.sessionId && e.sessionId !== sessionId) return;
     setState(s => {
       const existing = s.artifacts.findIndex(a => a.id === e.id);
       const meta: ArtifactMeta = { id: e.id, sessionId: e.sessionId, title: e.title, dimensions: e.dimensions, version: e.version };
@@ -43,7 +45,7 @@ export function useArtifacts(sessionId: string | undefined, getToken?: () => Pro
       localStorage.setItem(SELECTED_KEY, e.id);
       return { artifacts, selectedId: e.id, panelOpen: true };
     });
-  }, []);
+  }, [sessionId]);
 
   const selectArtifact = useCallback((id: string) => {
     setState(s => ({ ...s, selectedId: id, panelOpen: true }));

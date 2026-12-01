@@ -32,6 +32,23 @@ export function handleArtifactToolUse(sessionId: string, tool: string, input: un
   return null;
 }
 
+/**
+ * Stream tap for turns that don't run through the web-socket loop (API/MCP turns, background-job
+ * and poll wakes). Without it those turns wrote artifact files that never registered. Tracks
+ * toolUseId → tool so a late `tool_use_input` (full input) is handled like the WS path does.
+ */
+export function createArtifactTap(sessionId: string, emit: (ev: object) => void): (ev: any) => void {
+  const tools = new Map<string, string>();
+  return (ev: any) => {
+    let tool: string | undefined;
+    if (ev?.type === 'tool_use') { tool = ev.tool; if (ev.toolUseId) tools.set(ev.toolUseId, ev.tool); }
+    else if (ev?.type === 'tool_use_input') tool = tools.get(ev.toolUseId);
+    if (tool !== 'Write' && tool !== 'Edit') return;
+    const out = handleArtifactToolUse(sessionId, tool, ev.input);
+    if (out) emit(out);
+  };
+}
+
 function handleWrite(sessionId: string, input: unknown): object | null {
   const inp = input as { file_path?: string; content?: string };
   if (!inp.file_path || !inp.content) return null;

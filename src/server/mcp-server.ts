@@ -18,6 +18,7 @@ import { fromAuthUser, fromInternal, type Principal } from './security/principal
 import { security, admitTurn, requestIp } from './security/runtime.ts';
 import { makeProgressEmitter } from './mcp-progress.ts';
 import { lookupIdempotent, rememberIdempotent } from './idempotency.ts';
+import { artifactStore } from './artifacts/artifact-store.ts';
 import type { WsEvent } from './claude.ts';
 
 export type RunChatTurnResult =
@@ -354,6 +355,59 @@ export function createShragaMcp(deps: McpServerDeps) {
         ...(result.stopReason ? { stopReason: result.stopReason } : {}),
         ...(truncated ? { truncated: true } : {}),
       });
+    } catch (e) { return json({ error: errMessage(e) }, { status: 500 }); }
+  });
+
+  // ── Artifact data (state saved by artifact pages: ranks, picks, comments, form answers) ──
+
+  base.describeMCP('/artifacts/data', 'GET', {
+    description: 'Read the data an artifact page saved (via shraga.save in the page). Returns { entries: [{ key, value, updatedBy, updatedAt }] }, or one entry when key is given.',
+    params: {
+      sessionId: { description: 'Session (conversation) id that owns the artifact', type: 'string', required: true },
+      artifactId: { description: 'Artifact id (art_…)', type: 'string', required: true },
+      key: { description: 'Optional: one key only', type: 'string' },
+    },
+    annotations: { readOnlyHint: true },
+  });
+  router.get('/artifacts/data', async (req: any) => {
+    try {
+      const sid = str(req.query.sessionId), aid = str(req.query.artifactId), key = str(req.query.key);
+      if (!sid || !aid) return json({ error: 'sessionId and artifactId required' }, { status: 400 });
+      if (!key) return json({ entries: artifactStore().list(sid, aid) });
+      const e = artifactStore().get(sid, aid, key);
+      return e ? json(e) : json({ error: 'no such key' }, { status: 404 });
+    } catch (e) { return json({ error: errMessage(e) }, { status: 500 }); }
+  });
+
+  base.describeMCP('/artifacts/data', 'PUT', {
+    description: 'Write one key of an artifact page\'s data (the page sees it on its next shraga.load()). Use to record a status the reviewers should see, e.g. "B: hook rewritten".',
+    params: {
+      body: { description: '{ sessionId, artifactId, key, value (any JSON) }', type: 'object' },
+    },
+    annotations: { destructiveHint: false },
+  });
+  router.put('/artifacts/data', async (req: any) => {
+    try {
+      const b = await req.json();
+      if (!b?.sessionId || !b?.artifactId || !b?.key) return json({ error: 'sessionId, artifactId and key required' }, { status: 400 });
+      const by = currentMcpCaller()?.email || 'mcp';
+      return json(artifactStore().set(String(b.sessionId), String(b.artifactId), String(b.key), b.value, by));
+    } catch (e) { return json({ error: errMessage(e) }, { status: 400 }); }
+  });
+
+  base.describeMCP('/artifacts/data/delete', 'POST', {
+    description: 'Delete one key of an artifact page\'s data, or all of it when key is omitted.',
+    params: {
+      body: { description: '{ sessionId, artifactId, key? }', type: 'object' },
+    },
+    annotations: { destructiveHint: true },
+  });
+  router.post('/artifacts/data/delete', async (req: any) => {
+    try {
+      const b = await req.json();
+      if (!b?.sessionId || !b?.artifactId) return json({ error: 'sessionId and artifactId required' }, { status: 400 });
+      const by = currentMcpCaller()?.email || 'mcp';
+      return json({ deleted: artifactStore().delete(String(b.sessionId), String(b.artifactId), b.key ? String(b.key) : undefined, by) });
     } catch (e) { return json({ error: errMessage(e) }, { status: 500 }); }
   });
 
