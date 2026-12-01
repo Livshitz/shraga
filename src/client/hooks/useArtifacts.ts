@@ -74,9 +74,12 @@ export function useArtifacts(sessionId: string | undefined, getToken?: () => Pro
       const res = await fetch(`/api/artifacts/${sessionId}`, { headers: { Authorization: `Bearer ${token}` } });
       if (!res.ok) return;
       const artifacts: ArtifactMeta[] = await res.json();
+      // ?artifact=<id> (a bare artifact link redirects here) opens that artifact in the panel.
+      const linkedId = new URLSearchParams(window.location.search).get('artifact');
+      const linked = artifacts.find(a => a.id === linkedId)?.id;
       const savedId = localStorage.getItem(SELECTED_KEY);
-      const restoredId = artifacts.find(a => a.id === savedId)?.id ?? artifacts[artifacts.length - 1]?.id ?? null;
-      setState(s => ({ ...s, artifacts, selectedId: restoredId }));
+      const restoredId = linked ?? artifacts.find(a => a.id === savedId)?.id ?? artifacts[artifacts.length - 1]?.id ?? null;
+      setState(s => ({ ...s, artifacts, selectedId: restoredId, panelOpen: linked ? true : s.panelOpen }));
     })().catch(() => {});
   }, [sessionId, reset, getToken, token]);
 

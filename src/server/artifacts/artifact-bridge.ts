@@ -12,6 +12,12 @@ export const BRIDGE_REPLY = 'shraga-artifact-data-reply';
 
 const BRIDGE_JS = `(function(){
 if (window.shraga) return;
+// Opened as a bare link (top-level tab, a person, not a headless exporter): open it inside Shraga,
+// where it can save. ?raw=1 keeps the bare page.
+if (window.parent === window && !navigator.webdriver && !/[?&]raw=1/.test(location.search)) {
+  var m = location.pathname.match(/\\/api\\/artifacts\\/([^/]+)\\/([^/?#]+)$/);
+  if (m) { location.replace('/?session=' + encodeURIComponent(m[1]) + '&artifact=' + encodeURIComponent(m[2])); return; }
+}
 var seq = 0, pending = {};
 window.addEventListener('message', function (ev) {
   var d = ev.data; if (!d || d.type !== '${BRIDGE_REPLY}' || !pending[d.id]) return;

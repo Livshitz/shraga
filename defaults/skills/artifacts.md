@@ -42,7 +42,7 @@ await shraga.notify('B: hook angrier');    // wakes you in this conversation wit
 - Save on change (no "Save" button needed); add one explicit "Send to Shraga" button that calls `notify` with a short summary.
 - When woken, read the data: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries: [{ key, value, updatedBy, updatedAt }] }`. External callers use the MCP tools `get_artifacts_data` / `put_artifacts_data`.
 - To show the reviewers a status, write a key back (PUT `.../data/<key>` with `{ "value": … }`), and render it from `load()`.
-- `shraga.available` is false when the page is opened as a bare URL outside Shraga; calls then reject, so render a read-only view.
+- Share the page as its bare link (`/api/artifacts/<sessionId>/<artifactId>`): opened in a browser it redirects into Shraga with the page open in the panel, where it can save. `?raw=1` keeps the bare page; there (and in headless export) `shraga.available` is false and calls reject, so render a read-only view.
 - Write the page with the `Write` tool (or `Edit` it): that is what registers it. A file written by a script is not registered.
 
 ## Visual Feedback
