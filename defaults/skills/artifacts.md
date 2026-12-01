@@ -28,21 +28,29 @@ The system detects this comment, registers the artifact, and shows it in a live 
 
 The artifact ID is returned to you after creation. Always include it when doing a full rewrite.
 
-## Interactive Pages: Saving Data + "Send to Shraga"
+## Interactive Pages: Saving Data, Responses, Access
 
-Every served artifact gets a `shraga` object (the page runs in a sandbox with no storage, so it saves through the Shraga app, as the signed-in viewer). Use it for review boards, polls, rank/pick/comment forms, trackers:
+An artifact is a standalone page. Its link (`/api/artifacts/<sessionId>/<artifactId>`) works on its own and in the Shraga panel, and every served page gets a `shraga` object that saves straight to Shraga's store:
 
 ```js
-const data = await shraga.load();          // { key: value } saved so far, shared by everyone who can see this conversation
-await shraga.save('rank:B', 1);            // any JSON value, one key at a time (each write records who made it)
-await shraga.remove('rank:B');
-await shraga.notify('B: hook angrier');    // wakes you in this conversation with the message (saves alone never wake you)
+shraga.available; shraga.viewer;           // false / null when the viewer may not use the data; viewer = { kind: 'user'|'anon', who }
+const data = await shraga.load();          // shared values { key: value } (one board everyone sees)
+await shraga.save('rank:B', 1);            // shared values: signed-in Shraga users only
+await shraga.submit({ vote: 'C', note }); // this viewer's response: one per person, resubmitting replaces it
+await shraga.mine();                       // this viewer's response
+await shraga.responses();                  // all responses (or only own, see publicRead)
+await shraga.notify('B: hook angrier');    // wakes you in this conversation (signed-in users; saves alone never wake you)
 ```
 
-- Save on change (no "Save" button needed); add one explicit "Send to Shraga" button that calls `notify` with a short summary.
-- When woken, read the data: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries: [{ key, value, updatedBy, updatedAt }] }`. External callers use the MCP tools `get_artifacts_data` / `put_artifacts_data`.
-- To show the reviewers a status, write a key back (PUT `.../data/<key>` with `{ "value": … }`), and render it from `load()`.
-- Share the page as its bare link (`/api/artifacts/<sessionId>/<artifactId>`): opened in a browser it redirects into Shraga with the page open in the panel, where it can save. `?raw=1` keeps the bare page; there (and in headless export) `shraga.available` is false and calls reject, so render a read-only view.
+Who may use the page is set per page in the artifact line:
+- `"access": "signed-in"` (default): Shraga users only. Anyone else sees a "Sign in to Shraga" banner and `shraga.available` is false.
+- `"access": "public"`: anyone, incl. anonymous visitors, may `submit` (rate-limited). `"publicRead": "own"` (default) = an anonymous visitor sees only their own response (surveys); `"all"` = they also see shared values and everyone's responses (public boards, live vote counts). Anonymous visitors never write shared values or notify.
+
+Example: `<!-- artifact: {"title": "Pick a name", "dimensions": [800, 1000], "access": "public", "publicRead": "all"} -->`
+
+- Team review boards → shared values (`save`/`load`), save on change, plus one "Send to Shraga" button (`notify`). Forms/surveys/votes → `submit`.
+- Read everything when woken: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries, responses }` (external callers: MCP `get_artifacts_data`). Write a status back with PUT `.../data/<key>` `{ "value": … }`.
+- The page runs sandboxed (no cookies, no localStorage, no access to the Shraga app) — keep all state in `shraga`.
 - Write the page with the `Write` tool (or `Edit` it): that is what registers it. A file written by a script is not registered.
 
 ## Visual Feedback

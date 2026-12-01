@@ -17,6 +17,13 @@ export interface ArtifactDataEntry {
   updatedAt: number;
 }
 
+export interface ArtifactResponse {
+  who: string;
+  kind: 'user' | 'anon';
+  value: unknown;
+  updatedAt: number;
+}
+
 export type ArtifactDataChange = { sessionId: string; artifactId: string; key: string; deleted: boolean; by: string };
 
 export class ArtifactStoreOptions {
@@ -39,6 +46,36 @@ export class ArtifactStore {
       sid TEXT NOT NULL, aid TEXT NOT NULL, key TEXT NOT NULL,
       value TEXT NOT NULL, updated_by TEXT NOT NULL, updated_at INTEGER NOT NULL,
       PRIMARY KEY (sid, aid, key))`);
+    // Responses: one row per respondent (signed-in email or anonymous visitor id), only they can replace it.
+    this.db.exec(`CREATE TABLE IF NOT EXISTS artifact_responses (
+      sid TEXT NOT NULL, aid TEXT NOT NULL, who TEXT NOT NULL, kind TEXT NOT NULL,
+      value TEXT NOT NULL, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (sid, aid, who))`);
+  }
+
+  public responses(sid: string, aid: string, who?: string): ArtifactResponse[] {
+    const rows = (who
+      ? this.db.query('SELECT who, kind, value, updated_at FROM artifact_responses WHERE sid = ? AND aid = ? AND who = ?').all(sid, aid, who)
+      : this.db.query('SELECT who, kind, value, updated_at FROM artifact_responses WHERE sid = ? AND aid = ? ORDER BY updated_at').all(sid, aid)) as { who: string; kind: string; value: string; updated_at: number }[];
+    return rows.map(r => ({ who: r.who, kind: r.kind as ArtifactResponse['kind'], value: JSON.parse(r.value), updatedAt: r.updated_at }));
+  }
+
+  public submit(sid: string, aid: string, who: string, kind: ArtifactResponse['kind'], value: unknown): ArtifactResponse {
+    if (!who) throw new Error('who required');
+    if (value === undefined) throw new Error('value required');
+    const json = JSON.stringify(value);
+    if (Buffer.byteLength(json) > this.options!.maxValueBytes!) throw new Error(`value over ${this.options!.maxValueBytes} bytes`);
+    const now = Date.now();
+    this.db.query(`INSERT INTO artifact_responses (sid, aid, who, kind, value, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (sid, aid, who) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`).run(sid, aid, who, kind, json, now);
+    this.emit({ sessionId: sid, artifactId: aid, key: `response:${who}`, deleted: false, by: who });
+    return { who, kind, value, updatedAt: now };
+  }
+
+  public deleteResponses(sid: string, aid: string, who?: string): number {
+    return (who
+      ? this.db.query('DELETE FROM artifact_responses WHERE sid = ? AND aid = ? AND who = ?').run(sid, aid, who)
+      : this.db.query('DELETE FROM artifact_responses WHERE sid = ? AND aid = ?').run(sid, aid)).changes;
   }
 
   public list(sid: string, aid: string): ArtifactDataEntry[] {

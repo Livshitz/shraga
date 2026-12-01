@@ -1,10 +1,11 @@
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { requireAuth } from '../auth.ts';
 import { getSession, isSessionVisibleTo } from '../sessions.ts';
 import { getArtifact, getArtifactHtml, listArtifacts } from './artifacts.service.ts';
 import { artifactStore } from './artifact-store.ts';
 import { injectBridge } from './artifact-bridge.ts';
 import { notifyFromArtifact } from './artifact-notify.ts';
+import { accessOf, clearPageCookie, issuePass, rights, setPageCookie, verifyPass, viewerFor, type PassClaims } from './artifact-access.ts';
 
 export const artifactsRouter = Router();
 
@@ -13,11 +14,24 @@ artifactsRouter.get('/api/artifacts/:sid', requireAuth, (req: Request<{ sid: str
   res.json(artifacts);
 });
 
-// No auth — served as iframe src (session IDs are unguessable UUIDs)
+// No auth to VIEW (session ids are unguessable). Served sandboxed — an opaque origin, so a page's code
+// can never reach the Shraga app's login on this domain — with a pass for this viewer embedded.
 artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: string }>, res) => {
-  const html = getArtifactHtml(req.params.sid, req.params.id);
+  const { sid, id } = req.params;
+  const html = getArtifactHtml(sid, id);
   if (!html) return res.sendStatus(404);
-  res.type('html').send(injectBridge(html));
+  const access = accessOf(html);
+  const viewer = viewerFor(req, res, access);
+  res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
+  res.setHeader('Cache-Control', 'no-store'); // the page carries a per-viewer pass
+  const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
+  res.type('html').send(injectBridge(html, {
+    api: `/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}/page`,
+    pass: viewer ? issuePass(sid, id, viewer) : null,
+    viewer: viewer ? { kind: viewer.kind, who: viewer.who } : null,
+    access,
+    signInUrl: `${proto}://${req.get('host')}/`,
+  }));
 });
 
 artifactsRouter.get('/api/artifacts/:sid/:id/meta', requireAuth, (req: Request<{ sid: string; id: string }>, res) => {
@@ -26,11 +40,88 @@ artifactsRouter.get('/api/artifacts/:sid/:id/meta', requireAuth, (req: Request<{
   res.json(artifact.meta);
 });
 
-// ── Artifact data (page state the agent reads back) ─────────────────────────────
-// Same visibility rule as the session's messages: whoever can see the session can read/write its
-// artifacts' data. The page never calls these itself (sandboxed, no credentials) — the host app does,
-// via the postMessage bridge, as the signed-in user.
+// ── Sign-in cookie for artifact pages (the Shraga app calls this after login) ─────
+artifactsRouter.post('/api/artifacts-auth/page-cookie', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  setPageCookie(req, res, { uid: user.uid, email: user.email });
+  res.json({ ok: true });
+});
+artifactsRouter.delete('/api/artifacts-auth/page-cookie', (req, res) => { clearPageCookie(req, res); res.json({ ok: true }); });
 
+// ── Page data API: called by the page itself with its pass (x-page-pass) ─────────
+// The page is an opaque origin, so these are cross-origin calls: CORS open, no cookies, the pass is the credential.
+type PageReq = Request<{ sid: string; id: string; key?: string }>;
+type PageCtx = { pass: PassClaims; r: ReturnType<typeof rights> };
+
+function cors(_req: Request, res: Response, next: NextFunction) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'content-type, x-page-pass');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
+  next();
+}
+artifactsRouter.options('/api/artifacts/:sid/:id/page*', cors, (_req, res) => { res.sendStatus(204); });
+
+function page(req: PageReq, res: Response): PageCtx | null {
+  const { sid, id } = req.params;
+  const pass = verifyPass(req.get('x-page-pass'), sid, id);
+  const html = pass && getArtifactHtml(sid, id);
+  if (!pass || !html) { res.status(401).json({ error: 'missing or expired page pass — reload the page' }); return null; }
+  return { pass, r: rights(pass, accessOf(html)) };
+}
+
+// Anonymous writes: a small per-visitor budget (a public page must not be a free write endpoint).
+const anonWrites = new Map<string, number[]>();
+function anonBudgetOk(who: string): boolean {
+  const now = Date.now();
+  const recent = (anonWrites.get(who) ?? []).filter(t => now - t < 60_000);
+  if (recent.length >= 20) return false;
+  recent.push(now); anonWrites.set(who, recent);
+  if (anonWrites.size > 10_000) anonWrites.clear(); // bounded memory
+  return true;
+}
+
+artifactsRouter.get('/api/artifacts/:sid/:id/page', cors, (req: PageReq, res) => {
+  const c = page(req, res); if (!c) return;
+  const { sid, id } = req.params;
+  const s = artifactStore();
+  res.json({
+    viewer: { kind: c.pass.kind, who: c.pass.who },
+    shared: c.r.readShared ? s.list(sid, id) : undefined,
+    responses: c.r.readAllResponses ? s.responses(sid, id) : s.responses(sid, id, c.pass.who),
+    mine: s.responses(sid, id, c.pass.who)[0] ?? null,
+  });
+});
+
+artifactsRouter.put('/api/artifacts/:sid/:id/page/shared/:key', cors, (req: PageReq, res) => {
+  const c = page(req, res); if (!c) return;
+  if (!c.r.writeShared) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  try { res.json(artifactStore().set(req.params.sid, req.params.id, req.params.key!, req.body?.value, c.pass.who)); }
+  catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+artifactsRouter.delete('/api/artifacts/:sid/:id/page/shared/:key', cors, (req: PageReq, res) => {
+  const c = page(req, res); if (!c) return;
+  if (!c.r.writeShared) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  res.json({ deleted: artifactStore().delete(req.params.sid, req.params.id, req.params.key, c.pass.who) });
+});
+
+artifactsRouter.post('/api/artifacts/:sid/:id/page/submit', cors, (req: PageReq, res) => {
+  const c = page(req, res); if (!c) return;
+  if (!c.r.submit) return void res.status(403).json({ error: 'responses are closed to you on this page' });
+  if (c.pass.kind === 'anon' && !anonBudgetOk(c.pass.who)) return void res.status(429).json({ error: 'too many submissions, try again in a minute' });
+  try { res.json(artifactStore().submit(req.params.sid, req.params.id, c.pass.who, c.pass.kind, req.body?.value)); }
+  catch (e) { res.status(400).json({ error: (e as Error).message }); }
+});
+
+artifactsRouter.post('/api/artifacts/:sid/:id/page/notify', cors, (req: PageReq, res) => {
+  const c = page(req, res); if (!c) return;
+  if (!c.r.notify) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  const message = String(req.body?.message ?? '').trim();
+  if (!message) return void res.status(400).json({ error: 'message required' });
+  res.json(notifyFromArtifact({ sessionId: req.params.sid, artifactId: req.params.id, by: c.pass.who, message }));
+});
+
+// ── Agent / API access (session auth): everything, incl. all responses ─────────
 type DataReq = Request<{ sid: string; id: string; key?: string }>;
 
 function guard(req: DataReq, res: Response): { by: string } | null {
@@ -43,7 +134,8 @@ function guard(req: DataReq, res: Response): { by: string } | null {
 
 artifactsRouter.get('/api/artifacts/:sid/:id/data', requireAuth, (req: DataReq, res) => {
   if (!guard(req, res)) return;
-  res.json({ entries: artifactStore().list(req.params.sid, req.params.id) });
+  const s = artifactStore();
+  res.json({ entries: s.list(req.params.sid, req.params.id), responses: s.responses(req.params.sid, req.params.id) });
 });
 
 artifactsRouter.get('/api/artifacts/:sid/:id/data/:key', requireAuth, (req: DataReq, res) => {
@@ -65,15 +157,6 @@ artifactsRouter.delete('/api/artifacts/:sid/:id/data/:key?', requireAuth, (req: 
   const g = guard(req, res);
   if (!g) return;
   res.json({ deleted: artifactStore().delete(req.params.sid, req.params.id, req.params.key, g.by) });
-});
-
-/** The page's "Send to Shraga" — wakes the session's agent with a message (data is already saved). */
-artifactsRouter.post('/api/artifacts/:sid/:id/notify', requireAuth, (req: DataReq, res) => {
-  const g = guard(req, res);
-  if (!g) return;
-  const message = String(req.body?.message ?? '').trim();
-  if (!message) return void res.status(400).json({ error: 'message required' });
-  res.json(notifyFromArtifact({ sessionId: req.params.sid, artifactId: req.params.id, by: g.by, message }));
 });
 
 // PNG export (Puppeteer) is not part of CE. An EE overlay adds the

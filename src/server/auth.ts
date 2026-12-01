@@ -51,6 +51,26 @@ export const LOCAL_TOKEN_TTL = 30 * 24 * 3600;
 /** Server secret for signing scoped internal tokens — stable per startup. */
 const INTERNAL_SECRET = process.env.INTERNAL_API_TOKEN || randomBytes(32).toString('hex');
 process.env.INTERNAL_API_TOKEN = INTERNAL_SECRET;
+/** Short signed claims (`<b64url json>.<hmac>`) with a purpose tag (domain separation) and expiry.
+ *  Used for the artifact-page sign-in cookie and the per-page pass. Not for anything long-lived. */
+export function signClaims(purpose: string, claims: Record<string, unknown>, ttlSec: number): string {
+  const body = Buffer.from(JSON.stringify({ ...claims, iat: nowSec(), exp: nowSec() + ttlSec })).toString('base64url');
+  return `${body}.${createHmac('sha256', INTERNAL_SECRET).update(`${purpose}:${body}`).digest('base64url')}`;
+}
+export function verifyClaims<T = Record<string, unknown>>(purpose: string, token: string | undefined): (T & { iat: number; exp: number }) | null {
+  if (!token) return null;
+  const [body, sig] = token.split('.');
+  if (!body || !sig || !hmacEq(sig, createHmac('sha256', INTERNAL_SECRET).update(`${purpose}:${body}`).digest('base64url'))) return null;
+  try {
+    const c = JSON.parse(Buffer.from(body, 'base64url').toString());
+    return typeof c.exp === 'number' && c.exp > nowSec() ? c : null;
+  } catch { return null; }
+}
+/** True when a user's sessions were revoked after `iat` (same policy every other credential obeys). */
+export function userTokenRevoked(uid: string, email: string, iat: number): boolean {
+  return tokenRevoked([userPrincipalId(uid, email)], iat);
+}
+
 /** Publish this process's secret to `<app>/.tmp/.internal-token`. SERVER ONLY — called from boot.
  *  It used to run at import time, so any process importing auth.ts (e.g. the `shraga para post` CLI) overwrote
  *  the live server's token with its own throwaway secret, and every token signed from the file then 401'd

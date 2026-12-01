@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ArtifactStore } from '../artifact-store.ts';
 import { injectBridge } from '../artifact-bridge.ts';
+const CFG = { api: '/x', pass: null, viewer: null, access: { mode: 'signed-in' as const, publicRead: 'own' as const }, signInUrl: '/' };
 
 describe('ArtifactStore', () => {
   test('set/get/list/delete round-trip, scoped per session + artifact, records the writer', () => {
@@ -63,18 +64,18 @@ describe('ArtifactStore', () => {
 describe('injectBridge', () => {
   test('goes inside <head>, never before the doctype, and only once', () => {
     const html = '<!-- artifact: {"title":"t"} -->\n<!DOCTYPE html><html><head><title>x</title></head><body></body></html>';
-    const out = injectBridge(html);
+    const out = injectBridge(html, CFG);
     expect(out.indexOf('data-shraga-bridge')).toBeGreaterThan(out.indexOf('<head>'));
     expect(out.indexOf('data-shraga-bridge')).toBeLessThan(out.indexOf('<title>'));
-    expect(injectBridge(out)).toBe(out);
+    expect(injectBridge(out, CFG)).toBe(out);
   });
   test('no <head>: after <html>, else after doctype', () => {
-    expect(injectBridge('<!doctype html><html><body>x</body></html>')).toMatch(/^<!doctype html><html><script data-shraga-bridge>/);
-    expect(injectBridge('<!doctype html><body>x</body>')).toMatch(/^<!doctype html><script data-shraga-bridge>/);
-    expect(injectBridge('<div>x</div>')).toMatch(/^<script data-shraga-bridge>/);
+    expect(injectBridge('<!doctype html><html><body>x</body></html>', CFG)).toMatch(/^<!doctype html><html><script data-shraga-bridge>/);
+    expect(injectBridge('<!doctype html><body>x</body>', CFG)).toMatch(/^<!doctype html><script data-shraga-bridge>/);
+    expect(injectBridge('<div>x</div>', CFG)).toMatch(/^<script data-shraga-bridge>/);
   });
   test('does not match <header>', () => {
-    const out = injectBridge('<!doctype html><header>h</header>');
+    const out = injectBridge('<!doctype html><header>h</header>', CFG);
     expect(out).toMatch(/^<!doctype html><script data-shraga-bridge>/);
   });
 });

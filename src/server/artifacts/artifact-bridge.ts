@@ -1,55 +1,65 @@
-// The page half of the artifact data bridge. Injected into every served artifact so a page can call
-//   await shraga.load()                 → { key: value, ... }
-//   await shraga.get(key) / shraga.save(key, value) / shraga.remove(key)
-//   await shraga.notify("message")      → wakes the agent in this conversation
-// The iframe is sandboxed (opaque origin, no storage, no credentials), so every call is a
-// postMessage to the host app (ArtifactPanel), which performs it as the signed-in user against
-// /api/artifacts/:sid/:id/data. The host decides which session/artifact — the page can't pick.
-// Opened outside Shraga (a bare URL tab) there is no host: calls reject with a clear error.
+// The page-side `shraga` object, injected into every served artifact. A page is standalone: it talks
+// to /api/artifacts/:sid/:id/page directly with the pass the server embedded when it served the page
+// (see artifact-access.ts). Works the same as a bare link and inside Shraga's side panel.
+//
+//   shraga.available / shraga.viewer {kind:'user'|'anon', who} / shraga.access {mode, publicRead}
+//   await shraga.load()              → { key: value }  shared values (signed-in; or public pages with publicRead:'all')
+//   await shraga.entries()           → [{ key, value, updatedBy, updatedAt }]
+//   await shraga.save(key, value) / shraga.remove(key)        shared values (signed-in users)
+//   await shraga.submit(value)       → this viewer's response (one per person; resubmitting replaces it)
+//   await shraga.mine()              → this viewer's response value, or undefined
+//   await shraga.responses()         → all responses (signed-in; or publicRead:'all'), else only own
+//   await shraga.notify("message")   → wakes the agent in this conversation (signed-in users)
+import type { Access, Viewer } from './artifact-access.ts';
 
-export const BRIDGE_MSG = 'shraga-artifact-data';
-export const BRIDGE_REPLY = 'shraga-artifact-data-reply';
+export type BridgeConfig = { api: string; pass: string | null; viewer: Pick<Viewer, 'kind' | 'who'> | null; access: Access; signInUrl: string };
 
 const BRIDGE_JS = `(function(){
 if (window.shraga) return;
-// Opened as a bare link (top-level tab, a person, not a headless exporter): open it inside Shraga,
-// where it can save. ?raw=1 keeps the bare page.
-if (window.parent === window && !navigator.webdriver && !/[?&]raw=1/.test(location.search)) {
-  var m = location.pathname.match(/\\/api\\/artifacts\\/([^/]+)\\/([^/?#]+)$/);
-  if (m) { location.replace('/?session=' + encodeURIComponent(m[1]) + '&artifact=' + encodeURIComponent(m[2])); return; }
-}
-var seq = 0, pending = {};
-window.addEventListener('message', function (ev) {
-  var d = ev.data; if (!d || d.type !== '${BRIDGE_REPLY}' || !pending[d.id]) return;
-  var p = pending[d.id]; delete pending[d.id];
-  d.ok ? p.resolve(d.result) : p.reject(new Error(d.error || 'failed'));
-});
-function call(op, args) {
-  return new Promise(function (resolve, reject) {
-    if (window.parent === window) return reject(new Error('shraga data is only available when the page is open inside Shraga'));
-    var id = ++seq; pending[id] = { resolve: resolve, reject: reject };
-    setTimeout(function () { if (pending[id]) { delete pending[id]; reject(new Error('shraga: no answer from host (timeout)')); } }, 15000);
-    window.parent.postMessage(Object.assign({ type: '${BRIDGE_MSG}', id: id, op: op }, args || {}), '*');
+var C = window.__SHRAGA__ || {}; try { delete window.__SHRAGA__; } catch (e) {}
+function call(method, path, body) {
+  if (!C.pass) return Promise.reject(new Error('sign in to Shraga to use this page'));
+  var o = { method: method, headers: { 'x-page-pass': C.pass } };
+  if (body !== undefined) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
+  return fetch(C.api + path, o).then(function (r) {
+    return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
   });
 }
+var enc = encodeURIComponent;
 window.shraga = {
-  available: window.parent !== window,
-  load: function () { return call('list').then(function (r) { var o = {}; (r.entries || []).forEach(function (e) { o[e.key] = e.value; }); return o; }); },
-  entries: function () { return call('list').then(function (r) { return r.entries || []; }); },
-  get: function (key) { return call('get', { key: key }).then(function (e) { return e ? e.value : undefined; }); },
-  save: function (key, value) { return call('set', { key: key, value: value }); },
-  remove: function (key) { return call('delete', { key: key }); },
-  notify: function (message) { return call('notify', { message: message }); }
+  available: !!C.pass, viewer: C.viewer || null, access: C.access || null, signInUrl: C.signInUrl,
+  entries: function () { return call('GET', '').then(function (r) { return r.shared || []; }); },
+  load: function () { return this.entries().then(function (es) { var o = {}; es.forEach(function (e) { o[e.key] = e.value; }); return o; }); },
+  save: function (key, value) { return call('PUT', '/shared/' + enc(key), { value: value }); },
+  remove: function (key) { return call('DELETE', '/shared/' + enc(key)); },
+  submit: function (value) { return call('POST', '/submit', { value: value }); },
+  mine: function () { return call('GET', '').then(function (r) { return r.mine ? r.mine.value : undefined; }); },
+  responses: function () { return call('GET', '').then(function (r) { return r.responses || []; }); },
+  notify: function (message) { return call('POST', '/notify', { message: message }); }
 };
+if (!C.pass && C.access && C.access.mode !== 'public') {
+  document.addEventListener('DOMContentLoaded', function () {
+    var b = document.createElement('div');
+    b.setAttribute('data-shraga-signin', '');
+    b.style.cssText = 'position:sticky;top:0;z-index:2147483647;padding:10px 14px;background:#1f2937;color:#fff;font:14px system-ui,sans-serif';
+    b.innerHTML = 'Sign in to Shraga to respond on this page. <a target="_blank" rel="noopener" style="color:#93c5fd" href="' + C.signInUrl + '">Sign in</a>, then reload this page.';
+    document.body.insertBefore(b, document.body.firstChild);
+  });
+}
 })();`;
 
-const TAG = `<script data-shraga-bridge>${BRIDGE_JS}</script>`;
+function tag(cfg: BridgeConfig): string {
+  // JSON in a <script>: escape '<' so a value can never close the tag.
+  const json = JSON.stringify(cfg).replace(/</g, '\\u003c');
+  return `<script data-shraga-bridge>window.__SHRAGA__=${json};${BRIDGE_JS}</script>`;
+}
 
 /** Insert the bridge before the page's own scripts run: right after <head>, else <html>, else the
  *  doctype — never before a doctype (that would drop the page into quirks mode). */
-export function injectBridge(html: string): string {
+export function injectBridge(html: string, cfg: BridgeConfig): string {
   if (html.includes('data-shraga-bridge')) return html;
+  const t = tag(cfg);
   const m = /<head(\s[^>]*)?>/i.exec(html) ?? /<html(\s[^>]*)?>/i.exec(html) ?? /<!doctype[^>]*>/i.exec(html);
-  if (m) return html.slice(0, m.index + m[0].length) + TAG + html.slice(m.index + m[0].length);
-  return TAG + html;
+  if (m) return html.slice(0, m.index + m[0].length) + t + html.slice(m.index + m[0].length);
+  return t + html;
 }

@@ -1,19 +1,55 @@
 import { describe, expect, test } from 'bun:test';
 import { injectBridge } from '../artifact-bridge.ts';
+import { accessOf, issuePass, rights, verifyPass } from '../artifact-access.ts';
+import { ArtifactStore } from '../artifact-store.ts';
 
-describe('bare artifact link', () => {
-  test('a top-level visit redirects into Shraga with ?session&artifact; iframe / headless / ?raw=1 do not', () => {
-    const js = /<script data-shraga-bridge>([\s\S]*?)<\/script>/.exec(injectBridge('<head></head>'))![1];
-    const run = (o: { top: boolean; webdriver?: boolean; search?: string }) => {
-      let replaced = null as string | null;
-      const win: any = { location: { pathname: '/api/artifacts/api-s1/art_x', search: o.search ?? '', replace: (u: string) => { replaced = u; } }, addEventListener() {} };
-      win.parent = o.top ? win : {};
-      new Function('window', 'location', 'navigator', js)(win, win.location, { webdriver: !!o.webdriver });
-      return { replaced, hasApi: !!win.shraga };
-    };
-    expect(run({ top: true }).replaced).toBe('/?session=api-s1&artifact=art_x');
-    expect(run({ top: false })).toEqual({ replaced: null, hasApi: true });
-    expect(run({ top: true, webdriver: true }).replaced).toBeNull();
-    expect(run({ top: true, search: '?raw=1' }).replaced).toBeNull();
+describe('per-page access setting', () => {
+  test('defaults to signed-in / own; reads public + publicRead from the artifact line', () => {
+    expect(accessOf('<!-- artifact: {"title":"t"} --><p>x</p>')).toEqual({ mode: 'signed-in', publicRead: 'own' });
+    expect(accessOf('<!-- artifact: {"title":"t","access":"public"} -->')).toEqual({ mode: 'public', publicRead: 'own' });
+    expect(accessOf('<!-- artifact: {"access":"public","publicRead":"all"} -->')).toEqual({ mode: 'public', publicRead: 'all' });
+    expect(accessOf('<p>no meta</p>')).toEqual({ mode: 'signed-in', publicRead: 'own' });
+  });
+
+  test('rights: signed-in users do everything; anonymous only submit (and read all only when publicRead=all)', () => {
+    const user = { sid: 's', aid: 'a', kind: 'user' as const, who: 'e@x' };
+    const anon = { sid: 's', aid: 'a', kind: 'anon' as const, who: 'anon:1' };
+    expect(rights(user, { mode: 'signed-in', publicRead: 'own' })).toEqual({ readShared: true, writeShared: true, readAllResponses: true, submit: true, notify: true });
+    expect(rights(anon, { mode: 'public', publicRead: 'own' })).toEqual({ readShared: false, writeShared: false, readAllResponses: false, submit: true, notify: false });
+    expect(rights(anon, { mode: 'public', publicRead: 'all' })).toMatchObject({ readShared: true, readAllResponses: true, writeShared: false, notify: false });
+    expect(rights(anon, { mode: 'signed-in', publicRead: 'own' }).submit).toBe(false); // page switched back to private
+  });
+});
+
+describe('page pass', () => {
+  test('is bound to one page, rejects tampering and other pages', () => {
+    const p = issuePass('s1', 'a1', { kind: 'anon', who: 'anon:abc' });
+    expect(verifyPass(p, 's1', 'a1')).toMatchObject({ kind: 'anon', who: 'anon:abc' });
+    expect(verifyPass(p, 's1', 'a2')).toBeNull();
+    expect(verifyPass(p, 's2', 'a1')).toBeNull();
+    const [body, sig] = p.split('.');
+    const forged = Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(body, 'base64url').toString()), kind: 'user' })).toString('base64url');
+    expect(verifyPass(`${forged}.${sig}`, 's1', 'a1')).toBeNull();
+    expect(verifyPass(undefined, 's1', 'a1')).toBeNull();
+  });
+});
+
+describe('responses', () => {
+  test('one row per respondent; a resubmit replaces only your own; others untouched', () => {
+    const s = new ArtifactStore({ dbPath: ':memory:' });
+    s.submit('s', 'a', 'anon:1', 'anon', { vote: 'B' });
+    s.submit('s', 'a', 'irad@x', 'user', { vote: 'C' });
+    s.submit('s', 'a', 'anon:1', 'anon', { vote: 'D' });
+    expect(s.responses('s', 'a').map(r => [r.who, (r.value as any).vote]).sort()).toEqual([['anon:1', 'D'], ['irad@x', 'C']]);
+    expect(s.responses('s', 'a', 'anon:1')).toHaveLength(1);
+    expect(s.responses('s', 'other')).toEqual([]);
+  });
+});
+
+describe('injected page config', () => {
+  test('config is JSON-escaped so a value cannot close the script tag; no redirect into the app', () => {
+    const out = injectBridge('<head></head>', { api: '/x', pass: 'p', viewer: { kind: 'user', who: '</script><b>x' }, access: { mode: 'signed-in', publicRead: 'own' }, signInUrl: '/' });
+    expect(out.match(/<\/script>/g)).toHaveLength(1);
+    expect(out).not.toContain('location.replace');
   });
 });

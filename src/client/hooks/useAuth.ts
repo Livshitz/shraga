@@ -122,6 +122,8 @@ export function useAuth(): AuthState {
   const registerLocal = useCallback((e: string, p: string) => localAuth('register', e, p), [localAuth]);
 
   const logout = useCallback(async () => {
+    // Forget the artifact-page sign-in too (set in App after login).
+    fetch('/api/artifacts-auth/page-cookie', { method: 'DELETE' }).catch((err) => log.warn('artifact page cookie not cleared', err));
     if (mode === 'firebase') {
       await signOutUser();
     } else {

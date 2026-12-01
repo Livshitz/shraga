@@ -4,7 +4,6 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { ArtifactMeta } from '@/hooks/useArtifacts';
 import { DIMENSION_PRESETS } from './artifact-presets';
-import { useArtifactBridge } from '@/hooks/useArtifactBridge';
 
 interface Props {
   artifacts: ArtifactMeta[];
@@ -21,9 +20,7 @@ export function ArtifactPanel({ artifacts, selectedId, sessionId, getToken, onSe
   const [pngExport, setPngExport] = useState(false); // PNG export is an EE overlay capability; hidden in CE
   const [scale, setScale] = useState(1);
   const containerRef = useRef<HTMLDivElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
   const selected = artifacts.find(a => a.id === selectedId);
-  useArtifactBridge(iframeRef, sessionId, selected?.id, getToken);
 
   const recalcScale = useCallback(() => {
     if (!containerRef.current || !selected) return;
@@ -138,7 +135,6 @@ export function ArtifactPanel({ artifacts, selectedId, sessionId, getToken, onSe
         {selected ? (
           <div style={{ width: scaledW, height: scaledH }}>
             <iframe
-              ref={iframeRef}
               src={`/api/artifacts/${sessionId}/${selected.id}`}
               sandbox="allow-scripts"
               className="border shadow-sm bg-white origin-top-left"

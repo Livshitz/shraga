@@ -131,6 +131,9 @@ function AppInner() {
         if (res.ok) {
           wasAuthorized.current = true;
           localStorage.setItem('shraga:authorized', '1');
+          // Let standalone artifact pages recognise this signed-in user (httpOnly cookie, artifact routes only).
+          fetch('/api/artifacts-auth/page-cookie', { method: 'POST', headers: { Authorization: `Bearer ${t}` } })
+            .catch((err) => log.warn('artifact page cookie not set', err));
           return setAuthorized(true);
         }
         const body = await res.json().catch(() => ({}));

@@ -4,13 +4,17 @@ import { createArtifact, updateArtifact, findByFilePath } from './artifacts.serv
 const PREFIX = '[artifacts:handler]';
 const ARTIFACT_META_RE = /<!--\s*artifact:\s*(\{[^}]+\})\s*-->/;
 
-interface ArtifactMeta {
+export interface ArtifactMeta {
   title?: string;
   dimensions?: [number, number];
   id?: string;
+  /** Who may use the page's data: 'signed-in' (default) = Shraga users only; 'public' = anyone, incl. anonymous. */
+  access?: 'signed-in' | 'public';
+  /** Public pages: what an anonymous visitor may read — 'own' (default: only their own response) or 'all'. */
+  publicRead?: 'own' | 'all';
 }
 
-function parseMeta(html: string): ArtifactMeta | null {
+export function parseMeta(html: string): ArtifactMeta | null {
   const match = html.match(ARTIFACT_META_RE);
   if (!match) return null;
   try { return JSON.parse(match[1]); }
