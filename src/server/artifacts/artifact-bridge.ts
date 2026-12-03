@@ -32,14 +32,14 @@ function needSignin() {
   };
   document.body ? show() : document.addEventListener('DOMContentLoaded', show);
 }
-function call(method, path, body) {
+function call(method, path, body, okMsg) {
   if (!C.pass) { needSignin(); return Promise.reject(new Error('sign in to Shraga to use this page')); }
   var o = { method: method, headers: { 'x-page-pass': C.pass } };
   if (body !== undefined) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
   var p = fetch(C.api + path, o).then(function (r) {
     return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
   });
-  if (method !== 'GET') p.then(function () { toast('Saved ✓', false); }, function (e) { toast('Not saved: ' + e.message, true); });
+  if (method !== 'GET') p.then(function () { toast(okMsg || 'Saved ✓', false); }, function (e) { toast('Not saved: ' + e.message, true); });
   return p;
 }
 // A small built-in save indicator, so every page shows that changes were kept.
@@ -59,7 +59,8 @@ window.shraga = {
   load: function () { return this.entries().then(function (es) { var o = {}; es.forEach(function (e) { o[e.key] = e.value; }); return o; }); },
   save: function (key, value) { return call('PUT', '/shared/' + enc(key), { value: value }); },
   remove: function (key) { return call('DELETE', '/shared/' + enc(key)); },
-  submit: function (value) { return call('POST', '/submit', { value: value }); },
+  // An anonymous response is stored only; it never wakes the agent (it reads responses on its own schedule).
+  submit: function (value) { return call('POST', '/submit', { value: value }, C.viewer && C.viewer.kind === 'user' ? 'Saved ✓' : 'Saved ✓ — Shraga will read it on its next check'); },
   mine: function () { return call('GET', '').then(function (r) { return r.mine ? r.mine.value : undefined; }); },
   responses: function () { return call('GET', '').then(function (r) { return r.responses || []; }); },
   notify: function (message) { return call('POST', '/notify', { message: message }); }

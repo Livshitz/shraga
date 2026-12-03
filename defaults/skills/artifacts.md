@@ -44,11 +44,11 @@ await shraga.notify('B: hook angrier');    // wakes you in this conversation (si
 
 Who may use the page is set per page in the artifact line:
 - `"access": "signed-in"` (default): the page opens ONLY for Shraga users. Anyone else is sent to Shraga sign-in and straight back. Use it for anything internal (dashboards, reviews).
-- `"access": "public"`: anyone, incl. anonymous visitors, may `submit` (rate-limited). `"publicRead": "own"` (default) = an anonymous visitor sees only their own response (surveys); `"all"` = they also see shared values and everyone's responses (public boards, live vote counts). Anonymous visitors never write shared values or notify.
+- `"access": "public"`: anyone, incl. anonymous visitors, may `submit` (rate-limited). `"publicRead": "own"` (default) = an anonymous visitor sees only their own response (surveys); `"all"` = they also see shared values and everyone's responses (public boards, live vote counts). Anonymous visitors never notify: their `submit` is only stored (you read it on your own schedule, e.g. a sweep); the built-in toast says so. They write shared values only with `publicWrite`.
 
 Example: `<!-- artifact: {"title": "Pick a name", "dimensions": [800, 1000], "access": "public", "publicRead": "all"} -->`
 
-- Team review boards → shared values (`save`/`load`), save on change, plus one "Send to Shraga" button (`notify`). Forms/surveys/votes → `submit`.
+- Team review boards → shared values (`save`/`load`), save on change, plus one "Send to Shraga" button (`notify`). Forms/surveys/votes → `submit`. A `submit` is only stored, never wakes you (anonymous visitors can't notify); read responses on your own schedule and label the button honestly for anonymous viewers ("Saved — Shraga reads it on its next check").
 - Read everything when woken: `curl -s -H "x-internal-token: $INTERNAL_API_TOKEN" "http://localhost:$PORT/api/artifacts/<sessionId>/<artifactId>/data"` → `{ entries, responses }` (external callers: MCP `get_artifacts_data`). Write a status back with PUT `.../data/<key>` `{ "value": … }`.
 - Keep page state in `shraga` (not localStorage): it is shared, durable and readable by you. Add `"sandbox": true` to the artifact line for pages that need no Google sign-in or localStorage: the page then runs isolated from the Shraga app on this domain. The `shraga` data calls work either way.
 - Write the page with the `Write` tool (or `Edit` it): that is what registers it. A file written by a script is not registered.
