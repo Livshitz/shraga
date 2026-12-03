@@ -10,12 +10,12 @@ const last = new Map<string, number>();
 
 export type NotifyResult = { status: 'queued' | 'throttled' | 'no-session' };
 
-export function notifyFromArtifact(i: { sessionId: string; artifactId: string; by: string; message: string }): NotifyResult {
+export function notifyFromArtifact(i: { sessionId: string; artifactId: string; by: string; message: string; minIntervalMs?: number }): NotifyResult {
   const meta = getSession(i.sessionId);
   if (!meta) return { status: 'no-session' };
   const k = `${i.sessionId}/${i.artifactId}`;
   const now = Date.now();
-  if (now - (last.get(k) ?? 0) < MIN_INTERVAL_MS) return { status: 'throttled' };
+  if (now - (last.get(k) ?? 0) < (i.minIntervalMs ?? MIN_INTERVAL_MS)) return { status: 'throttled' };
   last.set(k, now);
 
   const prompt = [

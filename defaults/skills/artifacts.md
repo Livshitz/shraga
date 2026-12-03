@@ -36,7 +36,7 @@ An artifact is a standalone page. Its link (`/api/artifacts/<sessionId>/<artifac
 shraga.available; shraga.viewer;           // false / null when the viewer may not use the data; viewer = { kind: 'user'|'anon', who }
 const data = await shraga.load();          // shared values { key: value } (one board everyone sees)
 await shraga.save('rank:B', 1);            // shared values: signed-in Shraga users only
-await shraga.submit({ vote: 'C', note }); // this viewer's response: one per person, resubmitting replaces it
+await shraga.submit({ vote: 'C', note }); // this viewer's response: one per person, resubmitting replaces it; also wakes you (anonymous: at most 1/min per page)
 await shraga.mine();                       // this viewer's response
 await shraga.responses();                  // all responses (or only own, see publicRead)
 await shraga.notify('B: hook angrier');    // wakes you in this conversation (signed-in users; saves alone never wake you)
@@ -44,7 +44,7 @@ await shraga.notify('B: hook angrier');    // wakes you in this conversation (si
 
 Who may use the page is set per page in the artifact line:
 - `"access": "signed-in"` (default): the page opens ONLY for Shraga users. Anyone else is sent to Shraga sign-in and straight back. Use it for anything internal (dashboards, reviews).
-- `"access": "public"`: anyone, incl. anonymous visitors, may `submit` (rate-limited). `"publicRead": "own"` (default) = an anonymous visitor sees only their own response (surveys); `"all"` = they also see shared values and everyone's responses (public boards, live vote counts). Anonymous visitors never write shared values or notify.
+- `"access": "public"`: anyone, incl. anonymous visitors, may `submit` (rate-limited). `"publicRead": "own"` (default) = an anonymous visitor sees only their own response (surveys); `"all"` = they also see shared values and everyone's responses (public boards, live vote counts). Anonymous visitors never notify; their `submit` reaches you (throttled 1/min per page). They write shared values only with `publicWrite`.
 
 Example: `<!-- artifact: {"title": "Pick a name", "dimensions": [800, 1000], "access": "public", "publicRead": "all"} -->`
 
