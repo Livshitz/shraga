@@ -89,8 +89,6 @@ function page(req: PageReq, res: Response): PageCtx | null {
   return { pass, r: rights(pass, accessOf(html)) };
 }
 
-const ANON_NOTIFY_MS = 60_000; // at most one agent wake per minute per page from anonymous responses
-
 // Anonymous writes: a small per-visitor budget (a public page must not be a free write endpoint).
 const anonWrites = new Map<string, number[]>();
 function anonBudgetOk(who: string): boolean {
@@ -133,15 +131,8 @@ artifactsRouter.post('/api/artifacts/:sid/:id/page/submit', cors, (req: PageReq,
   const c = page(req, res); if (!c) return;
   if (!c.r.submit) return void res.status(403).json({ error: 'responses are closed to you on this page' });
   if (c.pass.kind === 'anon' && !anonBudgetOk(c.pass.who)) return void res.status(429).json({ error: 'too many submissions, try again in a minute' });
-  let saved;
-  try { saved = artifactStore().submit(req.params.sid, req.params.id, c.pass.who, c.pass.kind, req.body?.value); }
-  catch (e) { return void res.status(400).json({ error: (e as Error).message }); }
-  // A response is the page's "Send": it reaches the agent for anonymous visitors too (who cannot
-  // notify), throttled harder so a public page can't be used to burn agent turns.
-  const v = req.body?.value;
-  const message = `New ${c.pass.kind === 'anon' ? 'anonymous ' : ''}response: ${typeof v?.summary === 'string' ? v.summary : JSON.stringify(v ?? null)}`;
-  const notified = notifyFromArtifact({ sessionId: req.params.sid, artifactId: req.params.id, by: c.pass.who, message, minIntervalMs: c.pass.kind === 'anon' ? ANON_NOTIFY_MS : undefined });
-  res.json({ ...saved, notified: notified.status });
+  try { res.json(artifactStore().submit(req.params.sid, req.params.id, c.pass.who, c.pass.kind, req.body?.value)); }
+  catch (e) { res.status(400).json({ error: (e as Error).message }); }
 });
 
 artifactsRouter.post('/api/artifacts/:sid/:id/page/notify', cors, (req: PageReq, res) => {
