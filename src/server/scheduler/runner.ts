@@ -49,7 +49,15 @@ export interface ResumeOptions {
   sessionId: string;
   /** Prompt to feed the agent to continue (e.g. "continue from where you left off"). */
   prompt: string;
+  /** How many step-limit continuations already ran in this window (auto-continue bookkeeping). */
+  continuation?: number;
 }
+
+/** A scheduled run that exhausts its step budget mid-work is continued in place, this many times,
+ *  instead of being recorded as done. Each continuation is a fresh turn with its own budget and
+ *  deadline, so the worst case stays bounded. */
+export const MAX_STEP_CONTINUATIONS = 3;
+const CONTINUE_PROMPT = 'You hit the step limit for one turn. Continue exactly where you left off and finish the run; do not redo finished steps.';
 
 /** The event that fired an `event`-trigger schedule. Injected into the run so the
  *  agent (prompt task) or the spawned process (job task) can see what happened. */
@@ -303,6 +311,7 @@ export async function runSchedule(
   let status: ScheduleRunSummary['status'] = 'ok';
   let error: string | undefined;
   let sideEffectFree = false;
+  let lastStopReason: string | undefined;
 
   // A `bash` task is not exec'd — it's handed to the agent as a prompt, so the command's exit code
   // reaches nobody: the agent reports the failure in prose, its own turn succeeds, the run is stored
@@ -373,6 +382,7 @@ export async function runSchedule(
               bashFailure = ev.isError ? ev.output : undefined;
             }
           } else if (ev.type === 'done') {
+            lastStopReason = ev.stopReason;
             break;
           } else if (ev.type === 'error') {
             status = abortController.signal.aborted ? 'aborted' : 'error';
@@ -452,6 +462,17 @@ export async function runSchedule(
       onEvent({ type: 'session_busy', sessionId, busy: false });
     }
     updateScheduledSessionStatus(sessionId, status);
+  }
+
+  // Out of steps mid-work, with no verdict declared: continue in place instead of recording a
+  // half-done run as `ok` (or letting the model give up). Same session, same window.
+  const continuation = resume?.continuation ?? 0;
+  if (status === 'ok' && lastStopReason === 'max_turns_reached' && (task.kind ?? 'prompt') === 'prompt'
+      && !readOutcome(sessionId) && continuation < MAX_STEP_CONTINUATIONS) {
+    console.warn(`[scheduler] ${schedule.id} hit the step limit — continuing in place (${continuation + 1}/${MAX_STEP_CONTINUATIONS})`);
+    appendMessage(sessionId, { id: crypto.randomUUID(), role: 'user', blocks: [{ type: 'text', text: CONTINUE_PROMPT }], channel: 'scheduler' });
+    const next = await runSchedule(schedule, onEvent, registerRun, undefined, { sessionId, prompt: CONTINUE_PROMPT, continuation: continuation + 1 }, eventCtx);
+    return { ...next, at: now };
   }
 
   // The run's OWN verdict beats "the turn returned" — see scheduler/outcome.ts. Deliberately after

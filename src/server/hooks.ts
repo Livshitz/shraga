@@ -13,10 +13,16 @@ import { heavyCommandDenyMessage, heavyLocalCommand } from './offload.ts';
 import { wholeDiskSearch, wholeDiskSearchMessage } from './disk-search-guard.ts';
 import { DATA_DIR } from './paths.ts';
 
-/** Patterns that indicate a long-running script the model should background. */
+/** Patterns that indicate a long-running script the model should background. Only an EXECUTION of a
+ * data/scripts file counts — the path in command position, or after an interpreter. A bare mention
+ * (`ls data/scripts/x`, `cat …`, `grep … data/scripts/`) is instant; denying it once made a scheduled
+ * run give up on a whole pipeline (2026-12-07 Content Machine). */
 const LONG_RUNNING_PATTERNS = [
-  /\bdata\/scripts\//,
+  /(?:^|[;&|(]|\b(?:then|do|exec|nohup|time))\s*[\w.\/~$-]*\bdata\/scripts\//m,
+  /\b(?:bun|node|tsx|python3?|bash|sh|zsh|deno|npx|uv)\s+(?:(?:run|-\S+)\s+)*[\w.\/~$-]*\bdata\/scripts\//,
 ];
+export const isLongRunningScript = (cmd: string): boolean =>
+  LONG_RUNNING_PATTERNS.some(p => p.test(cmd)) && !INSTANT_SCRIPT_PATTERNS.some(p => p.test(cmd));
 /** Instant scripts under those paths whose output the user is waiting on (a 2FA code must not go async). */
 const INSTANT_SCRIPT_PATTERNS = [
   /\bdata\/scripts\/totp\.ts\b/,
@@ -41,8 +47,7 @@ const forceBackgroundForScripts = (exemptCommand?: string, durableJobs = false):
   // exit code behind a task id, so the guard must not fire on it.
   if (exemptCommand && cmd === exemptCommand) return {};
 
-  const isLongRunning = LONG_RUNNING_PATTERNS.some(p => p.test(cmd)) && !INSTANT_SCRIPT_PATTERNS.some(p => p.test(cmd));
-  if (!isLongRunning) return {};
+  if (!isLongRunningScript(cmd)) return {};
 
   console.log(`[hooks] Denying foreground Bash for long-running script: ${cmd.slice(0, 120)}`);
   return {
