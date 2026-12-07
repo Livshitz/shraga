@@ -362,8 +362,8 @@ function reportPrompt(j: JobRecord): string {
     `Output (tail):`,
     tail || '(no output)',
     ``,
-    `Report this outcome to the user now — that turn promised a follow-up and this is it.`,
-    `Be brief and concrete. Do NOT re-run the command.`,
+    `This is the follow-up that turn promised. If the job was one step of a larger task that is not finished yet (e.g. a scheduled run you declared \`pending\`), CONTINUE that task now from where it left off — do the remaining steps in this turn, and only then close it out (re-declare the run's outcome if it has one). A status report alone does not finish it.`,
+    `If the job WAS the whole task, report the outcome briefly and concretely. Either way, do NOT re-run the command.`,
   ].join('\n');
 }
 
