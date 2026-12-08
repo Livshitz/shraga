@@ -6,6 +6,7 @@
 //   await shraga.load()              → { key: value }  shared values (signed-in; or public pages with publicRead:'all')
 //   await shraga.entries()           → [{ key, value, updatedBy, updatedAt }]
 //   await shraga.save(key, value) / shraga.remove(key)        shared values (signed-in users)
+//   writes take an optional last arg { toast: false } to skip the save toast (e.g. silent click tracking)
 //   await shraga.submit(value)       → this viewer's response (one per person; resubmitting replaces it)
 //   await shraga.mine()              → this viewer's response value, or undefined
 //   await shraga.responses()         → all responses (signed-in; or publicRead:'all'), else only own
@@ -32,14 +33,14 @@ function needSignin() {
   };
   document.body ? show() : document.addEventListener('DOMContentLoaded', show);
 }
-function call(method, path, body, okMsg) {
+function call(method, path, body, okMsg, opts) {
   if (!C.pass) { needSignin(); return Promise.reject(new Error('sign in to Shraga to use this page')); }
   var o = { method: method, headers: { 'x-page-pass': C.pass } };
   if (body !== undefined) { o.headers['content-type'] = 'application/json'; o.body = JSON.stringify(body); }
   var p = fetch(C.api + path, o).then(function (r) {
     return r.json().catch(function () { return {}; }).then(function (j) { if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status)); return j; });
   });
-  if (method !== 'GET') p.then(function () { toast(okMsg || 'Saved ✓', false); }, function (e) { toast('Not saved: ' + e.message, true); });
+  if (method !== 'GET' && !(opts && opts.toast === false)) p.then(function () { toast(okMsg || 'Saved ✓', false); }, function (e) { toast('Not saved: ' + e.message, true); });
   return p;
 }
 // A small built-in save indicator, so every page shows that changes were kept.
@@ -57,10 +58,10 @@ window.shraga = {
   viewer: C.viewer || null, access: C.access || null, signInUrl: C.signInUrl,
   entries: function () { return call('GET', '').then(function (r) { return r.shared || []; }); },
   load: function () { return this.entries().then(function (es) { var o = {}; es.forEach(function (e) { o[e.key] = e.value; }); return o; }); },
-  save: function (key, value) { return call('PUT', '/shared/' + enc(key), { value: value }); },
-  remove: function (key) { return call('DELETE', '/shared/' + enc(key)); },
+  save: function (key, value, opts) { return call('PUT', '/shared/' + enc(key), { value: value }, null, opts); },
+  remove: function (key, opts) { return call('DELETE', '/shared/' + enc(key), undefined, null, opts); },
   // An anonymous response is stored only; it never wakes the agent (it reads responses on its own schedule).
-  submit: function (value) { return call('POST', '/submit', { value: value }, C.viewer && C.viewer.kind === 'user' ? 'Saved ✓' : 'Saved ✓ — Shraga will read it on its next check'); },
+  submit: function (value, opts) { return call('POST', '/submit', { value: value }, C.viewer && C.viewer.kind === 'user' ? 'Saved ✓' : 'Saved ✓ — Shraga will read it on its next check', opts); },
   mine: function () { return call('GET', '').then(function (r) { return r.mine ? r.mine.value : undefined; }); },
   responses: function () { return call('GET', '').then(function (r) { return r.responses || []; }); },
   notify: function (message) { return call('POST', '/notify', { message: message }); }
