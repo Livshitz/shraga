@@ -1,9 +1,7 @@
 name: Publish to npm
 
 # Publishes to public npm on every push to main.
-# The npm token is NOT stored per-repo: it is fetched at publish time from a scoped,
-# read-only secrets broker. The endpoint URL and its credential live in GitHub secrets
-# (NPM_TOKEN_URL, NPM_BROKER_SECRET), never in this file, so it's safe in a public repo.
+# Auth: npm Trusted Publishing (OIDC), no npm token.
 on:
   push:
     branches: [main]
@@ -11,6 +9,7 @@ on:
 
 permissions:
   contents: write # push the version-bump commit + tag
+  id-token: write # npm Trusted Publishing
 
 # Two pushes minutes apart used to run in parallel, both bump from their own SHA to the same version, and the
 # loser died on npm E409 with its commit unpublished (v0.1.154, 2026-10-03). Serialize, and build from current
@@ -56,34 +55,9 @@ jobs:
           git commit -m "chore(release): v$(node -p "require('./package.json').version") [skip ci]"
           git tag -a "v$(node -p "require('./package.json').version")" -m "v$(node -p "require('./package.json').version")"
 
-      # Fetch the npm token from the secrets broker at publish time: ONE source for every repo,
-      # so rotating the token in one place fixes them all. A per-repo NPM_TOKEN copy goes stale
-      # silently and every publish then dies on a 404 (npm returns 404, not 403, for a token that
-      # cannot see the package: it reads as "no such package").
-      - name: Fetch npm token from secrets broker
-        env:
-          TOKEN_URL: ${{ secrets.NPM_TOKEN_URL }}
-          APP_SECRET: ${{ secrets.NPM_BROKER_SECRET }}
-        run: |
-          token=$(curl -sS -f -H "x-app-secret: $APP_SECRET" "$TOKEN_URL" | jq -r '.value')
-          if [ -z "$token" ] || [ "$token" = "null" ]; then
-            echo "::error::Failed to fetch the npm token from the secrets broker"; exit 1
-          fi
-          # Load-bearing: without the mask the token can be echoed into a public run log.
-          echo "::add-mask::$token"
-          # Fail loudly HERE on a dead token, rather than letting npm report it as a 404 on the
-          # package: the misreading that cost a release cycle.
-          who=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" \
-            https://registry.npmjs.org/-/whoami)
-          if [ "$who" != "200" ]; then
-            echo "::error::The npm token from the broker is not valid (npm whoami -> HTTP $who). Rotate it there."; exit 1
-          fi
-          echo "NODE_AUTH_TOKEN=$token" >> "$GITHUB_ENV"
-
+      # npm Trusted Publishing (OIDC), no token: configured on npmjs.com for Livshitz/shraga + publish.yml.
       - name: Publish
         run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ env.NODE_AUTH_TOKEN }}
 
       # REBASE before pushing. Without it, a commit landing on main during this ~2min run makes the
       # branch push non-fast-forward and it is REJECTED — but `--follow-tags` had already pushed the
