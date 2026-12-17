@@ -25,6 +25,7 @@ import { fromInternal, fromSlack, type Principal } from '../security/principal.t
 import { admitTurn } from '../security/runtime.ts';
 import { getChannelContext, invalidateChannelContext, trustedMessages, type AuthorTrust } from './context-cache.ts';
 import { noteSlackSeen } from '../downtime.ts';
+import { addresseeCheck, tagsSomeoneElse } from './addressee.ts';
 import { getOrCreateSession, registerThreadAlias, setLastMessageTs, setUseUserToken, findSlackSessionBySessionId, getProactiveOrigin, hasSessionForThread, sessionIdForThread, isSlackBotPlaceholderEmail } from './sessions.ts';
 
 const MAX_DOWNLOAD_SIZE = 25 * 1024 * 1024;
@@ -56,7 +57,7 @@ function authorTrust(invoker: Principal): AuthorTrust | undefined {
 // Protocol-level routing (bot echoes, DM identity, dedupe) is the ingress's job. This is the app-side
 // half: agent-channel summon rules + threads the agent already owns. Referenced app session state
 // (proactive origins, known threads) is why it can't live in the package.
-export function shouldRespond(msg: IngressMessage): boolean {
+export async function shouldRespond(msg: IngressMessage): Promise<boolean> {
   // Advance the per-channel last-seen cursor for EVERY message we're handed, answered or not:
   // "seen" is the honest baseline for downtime backfill, and it is also how we learn which
   // channels exist at all. Purely a bookkeeping write — it never affects the gate below.
@@ -78,6 +79,8 @@ export function shouldRespond(msg: IngressMessage): boolean {
   const agentChannelAutoRespond = process.env.SLACK_AGENT_CHANNEL_AUTORESPOND === '1';
   const isAgentChannelSummon = isAgentChannel && (agentChannelAutoRespond || isKnownAgentChannelThread);
   if (!(isAgentChannelSummon || msg.isMention || msg.textMentionsAgent || msg.isDM || isAgentOriginatedThread)) return false;
+  // A followed-thread reply that @tags someone else, not the agent, is usually for them (#562).
+  if (tagsSomeoneElse(msg)) return addresseeCheck.shouldStepIn(msg);
   return true;
 }
 
