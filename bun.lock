@@ -23,7 +23,7 @@
         "firebase": "^11.0.0",
         "highlight.js": "~11.11.0",
         "lucide-react": "^0.468.0",
-        "mcp-slack-use": "github:Livshitz/mcp-slack-use#841bde2",
+        "mcp-slack-use": "github:Livshitz/mcp-slack-use#dad65d2",
         "react": "^19.0.0",
         "react-dom": "^19.0.0",
         "react-markdown": "^9.0.0",
@@ -1094,7 +1094,7 @@
 
     "math-intrinsics": ["math-intrinsics@1.1.0", "", {}, "sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g=="],
 
-    "mcp-slack-use": ["mcp-slack-use@github:Livshitz/mcp-slack-use#841bde2", { "dependencies": { "@chat-adapter/slack": "^4.43.0", "@json-render/chat": "0.22.0", "chat": "^4.43.0", "edge.libx.js": "^0.7.0", "zod": "^4" } }, "Livshitz-mcp-slack-use-841bde2", "sha512-mdBkDxhrp1j/jFBDoonArN+tRAhfLNqWOUqBM3bIolKzVFwlTCz5QYal7HvBvxzUmBhrvGUSFanZsIe8PVf5Hw=="],
+    "mcp-slack-use": ["mcp-slack-use@github:Livshitz/mcp-slack-use#dad65d2", { "dependencies": { "@chat-adapter/slack": "^4.43.0", "@json-render/chat": "0.22.0", "chat": "^4.43.0", "edge.libx.js": "^0.7.0", "zod": "^4" } }, "Livshitz-mcp-slack-use-dad65d2", "sha512-rKIyyKjrgHla1e9WYP5yGZ8VErhxOhtKRYkp56Srto3Xs8lpbMXALol+bhPYnQAfjKKHGX72Jr78fp+iyFmgvA=="],
 
     "mdast-util-find-and-replace": ["mdast-util-find-and-replace@3.0.2", "", { "dependencies": { "@types/mdast": "^4.0.0", "escape-string-regexp": "^5.0.0", "unist-util-is": "^6.0.0", "unist-util-visit-parents": "^6.0.0" } }, "sha512-Tmd1Vg/m3Xz43afeNxDIhWRtFZgM2VLyaf4vSTYwudTyeuTneoL3qtWMA5jeLyz/O1vDJmmV4QuScFCA2tBPwg=="],
 
