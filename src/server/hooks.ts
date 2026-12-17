@@ -266,7 +266,7 @@ export function buildHooks(opts?: { exemptBashCommand?: string; offload?: Offloa
       ...(offload ? [{ matcher: 'Bash', hooks: [denyHeavyLocalMedia(offload)] }] : []),
       { matcher: 'Bash', hooks: [forceBackgroundForScripts(opts?.exemptBashCommand, opts?.durableJobs), ...(opts?.durableJobs ? [denyNativeBackground] : [])] },
       // Last Bash rewrite: a deny above wins anyway, and nothing after it rewrites `command`.
-      { matcher: 'Bash', hooks: [capBash] },
+      ...(capShellPrefix() ? [{ matcher: 'Bash', hooks: [capBash] }] : []),
       ...(opts?.headless ? [{ matcher: 'Agent|Task', hooks: [foregroundSubagents] }] : []),
       { matcher: 'mcp__mcp-slack-use__post_slack_.*', hooks: [resolveSlackMentions] },
       { matcher: 'mcp__mcp-firebase-(?:prod|lab)__get_db.*', hooks: [guardFirebaseReads] },
