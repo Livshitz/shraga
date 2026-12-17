@@ -25,7 +25,7 @@ import { fromInternal, fromSlack, type Principal } from '../security/principal.t
 import { admitTurn } from '../security/runtime.ts';
 import { getChannelContext, invalidateChannelContext, trustedMessages, type AuthorTrust } from './context-cache.ts';
 import { noteSlackSeen } from '../downtime.ts';
-import { getOrCreateSession, registerThreadAlias, setLastMessageTs, setUseUserToken, findSlackSessionBySessionId, getProactiveOrigin, hasSessionForThread, isSlackBotPlaceholderEmail } from './sessions.ts';
+import { getOrCreateSession, registerThreadAlias, setLastMessageTs, setUseUserToken, findSlackSessionBySessionId, getProactiveOrigin, hasSessionForThread, sessionIdForThread, isSlackBotPlaceholderEmail } from './sessions.ts';
 
 const MAX_DOWNLOAD_SIZE = 25 * 1024 * 1024;
 const isDownloadable = (f: { url_private?: string; mimetype?: string; size?: number; name?: string }): boolean =>
@@ -61,6 +61,13 @@ export function shouldRespond(msg: IngressMessage): boolean {
   // "seen" is the honest baseline for downtime backfill, and it is also how we learn which
   // channels exist at all. Purely a bookkeeping write — it never affects the gate below.
   noteSlackSeen(msg.channel, msg.ts);
+  // A message its thread's session already took in is a Slack redelivery (a retry after a slow ack,
+  // often across a restart that wiped the ingress's in-memory dedupe): answering re-runs the thread (#559).
+  const known = msg.rawThreadTs ? sessionIdForThread(msg.channel, msg.rawThreadTs) : null;
+  if (known && getSession(known)?.seenSlackTs?.includes(msg.ts)) {
+    console.log(`[slack-bot] Skipping redelivered message ${msg.channel}:${msg.ts} (already in session ${known})`);
+    return false;
+  }
   const isAgentChannel = msg.channel === AGENT_CHANNEL;
   const isAgentOriginatedThread = msg.isThreadReply && !!(msg.rawThreadTs && getProactiveOrigin(msg.channel, msg.rawThreadTs));
   const isKnownAgentChannelThread = isAgentChannel && msg.isThreadReply && !!(msg.rawThreadTs && hasSessionForThread(msg.channel, msg.rawThreadTs));

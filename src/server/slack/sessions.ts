@@ -70,6 +70,12 @@ export function getOrCreateSession(channel: string, threadTs: string, firstPromp
   return { sessionId, isNew: true };
 }
 
+/** The agent session for this thread, or null (read-only; does not create). */
+export function sessionIdForThread(channel: string, threadTs: string): string | null {
+  loadMapping();
+  return mapping[threadKey(channel, threadTs)]?.sessionId ?? null;
+}
+
 /** True if an agent session already exists for this thread (read-only; does not create). */
 export function hasSessionForThread(channel: string, threadTs: string): boolean {
   loadMapping();
