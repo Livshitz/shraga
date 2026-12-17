@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve, isAbsolute } from 'node:path';
 import { DATA_DIR } from '../paths.ts';
+import { capShellPrefix } from '../compute-cap.ts';
 import { streamChat, type PermissionHandler } from '../claude.ts';
 import { fromInternal } from '../security/principal.ts';
 import { getMcpConfig } from '../mcp.ts';
@@ -583,7 +584,7 @@ async function runJobSchedule(
 
 function runCommandWithMarker(command: string, abortController: AbortController, scheduleId: string, onChunk?: (chunk: string) => void, extraEnv?: Record<string, string>): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, {
+    const child = spawn(capShellPrefix() + command, {
       // Anchor job cwd to the dir CONTAINING the data dir, not the server's launch dir. Builtin +
       // user job commands are cwd-relative (`bun run data/scripts/X.ts`), so they must resolve
       // against DATA_DIR regardless of where/how the server was started. `process.cwd()` only worked

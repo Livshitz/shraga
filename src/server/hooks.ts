@@ -12,6 +12,7 @@ import { getOffload, type OffloadSettings } from './shraga-config.ts';
 import { heavyCommandDenyMessage, heavyLocalCommand } from './offload.ts';
 import { wholeDiskSearch, wholeDiskSearchMessage } from './disk-search-guard.ts';
 import { DATA_DIR } from './paths.ts';
+import { capShellPrefix } from './compute-cap.ts';
 
 /** Patterns that indicate a long-running script the model should background. Only an EXECUTION of a
  * data/scripts file counts — the path in command position, or after an interpreter. A bare mention
@@ -243,6 +244,17 @@ export const denyWholeDiskSearch: HookCallback = async (input) => {
   };
 };
 
+/** Run every Bash tool command inside the compute cap: the tool's own shell joins the capped cgroup
+ *  first, so whatever the command starts is capped while the session itself is not (compute-cap.ts). */
+const capBash: HookCallback = async (input) => {
+  if (input.hook_event_name !== 'PreToolUse') return {};
+  const { tool_name, tool_input } = input as PreToolUseHookInput;
+  const ti = tool_input as Record<string, unknown>;
+  const prefix = capShellPrefix();
+  if (tool_name !== 'Bash' || !prefix || typeof ti?.command !== 'string') return {};
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, updatedInput: { ...ti, command: prefix + ti.command } } };
+};
+
 /** Build the hooks map to pass into SDK query() options.
  *  `exemptBashCommand` is the one command the turn was explicitly told to run in the foreground
  *  (a `bash` schedule's command) — see forceBackgroundForScripts. */
@@ -253,6 +265,8 @@ export function buildHooks(opts?: { exemptBashCommand?: string; offload?: Offloa
       { matcher: 'Bash|Grep|Glob', hooks: [denyWholeDiskSearch] },
       ...(offload ? [{ matcher: 'Bash', hooks: [denyHeavyLocalMedia(offload)] }] : []),
       { matcher: 'Bash', hooks: [forceBackgroundForScripts(opts?.exemptBashCommand, opts?.durableJobs), ...(opts?.durableJobs ? [denyNativeBackground] : [])] },
+      // Last Bash rewrite: a deny above wins anyway, and nothing after it rewrites `command`.
+      { matcher: 'Bash', hooks: [capBash] },
       ...(opts?.headless ? [{ matcher: 'Agent|Task', hooks: [foregroundSubagents] }] : []),
       { matcher: 'mcp__mcp-slack-use__post_slack_.*', hooks: [resolveSlackMentions] },
       { matcher: 'mcp__mcp-firebase-(?:prod|lab)__get_db.*', hooks: [guardFirebaseReads] },

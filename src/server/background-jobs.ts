@@ -31,6 +31,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, openSync, closeSync, readSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { dataPath } from './paths.ts';
+import { capShellPrefix } from './compute-cap.ts';
 import { isSessionLocked, getSession } from './sessions.ts';
 import { wakeSession, deliverToSession, wakeReady } from './wake.ts';
 
@@ -127,7 +128,7 @@ function logSize(id: string): number {
  * after a server restart can be given its true exit code instead of "unknown".
  */
 function buildShell(id: string, cmd: string): string {
-  return `{\n(\n${cmd}\n)\n__st=$?\necho $__st > '${statusFile(id)}'\n} 2>&1 | head -c ${MAX_LOG_BYTES}`;
+  return `${capShellPrefix()}{\n(\n${cmd}\n)\n__st=$?\necho $__st > '${statusFile(id)}'\n} 2>&1 | head -c ${MAX_LOG_BYTES}`;
 }
 
 /** In-memory mirror of the on-disk records (disk is the restart-durable copy; this is the hot path). */
