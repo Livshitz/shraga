@@ -33,6 +33,7 @@ import * as scheduler from './scheduler/index.ts';
 import { initPolls } from './polls.ts';
 import { isScheduledSession } from './scheduler/runner.ts';
 import { initBackgroundJobs } from './background-jobs.ts';
+import { initComputeCap } from './compute-cap.ts';
 import { pushEnabled } from './push/push.ts';
 import { upsertToken, removeToken } from './push/store.ts';
 import { initPushTriggers, pushTurnDone, pushQuestion } from './push/triggers.ts';
@@ -126,6 +127,8 @@ export async function bootServer(__reg: BootRegistrations = {}): Promise<ServerH
 const PASSIVE_FLAG = process.env.SHRAGA_PASSIVE ?? process.env.UNCLAW_PASSIVE;
 const PASSIVE = PASSIVE_FLAG === '1' || PASSIVE_FLAG === 'true';
 if (PASSIVE) console.log('[server] PASSIVE mode — schedulers, consumers and background writers disabled');
+// Before anything spawns: agent-run commands get their own capped cgroup (see compute-cap.ts).
+{ const off = initComputeCap(); if (off) console.log(`[compute-cap] off: ${off}`); }
 // Flipped by activateConsumers() (blue-green promotion). Declared up here: initSecurity reads it synchronously.
 let activated = !PASSIVE;
 
