@@ -431,7 +431,9 @@ async function* runTurn(opts: StreamChatOpts, guard?: TurnGuard): AsyncGenerator
   const workspaceTree = buildWorkspaceContextBlock();
   const offloadBlock = buildOffloadContextBlock();
   const contact = opts.userEmail ? contacts.find({ email: opts.userEmail }) : null;
-  const userBlock = contacts.formatUserBlock(contact);
+  const sec = security();
+  const accessRole = guard?.current().role ?? (sec?.policy.valid ? resolvePrincipal(sec.policy, opts.principal).role : undefined);
+  const userBlock = contacts.formatUserBlock(contact, { email: opts.userEmail, name: opts.userName, accessRole });
   const teamRoster = contacts.formatRoster();
   const userContextBlock = getUserContextBlock(contact);
   const contextBlock = [userBlock, userContextBlock, teamRoster, defaultSkills, triggeredSkills, skillIndex, mcpSkills, workspaceTree, offloadBlock].filter(Boolean).join('\n');

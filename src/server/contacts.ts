@@ -141,14 +141,21 @@ export function seedOperators(whitelist: string[]) {
   save();
 }
 
-export function formatUserBlock(contact: Contact | null): string {
-  if (!contact) return '<current_user>unknown</current_user>';
-  const lines = [`name: ${contact.name}`];
-  if (contact.emails.length) lines.push(`email: ${contact.emails[0]}`);
-  if (contact.role) lines.push(`title: ${contact.role}`);
-  if (contact.isOwner) lines.push('role: owner');
-  else if (contact.isOperator) lines.push('role: operator');
-  if (contact.slackIds.length) lines.push(`slack: ${contact.slackIds[0]}`);
+/** Who the turn runs for, as the auth layer knows it — used when the person is not (yet) a contact. */
+export interface CallerIdentity { email?: string; name?: string; accessRole?: string }
+
+export function formatUserBlock(contact: Contact | null, caller: CallerIdentity = {}): string {
+  // A signed-in caller who is not a contact (e.g. an MCP/OAuth user bound by policy only) is still a
+  // known person: show the authenticated email + access role instead of "unknown".
+  if (!contact && !caller.email) return '<current_user>unknown</current_user>';
+  const email = contact?.emails[0] ?? caller.email;
+  const lines = [`name: ${contact?.name ?? caller.name ?? email!.split('@')[0]}`];
+  if (email) lines.push(`email: ${email}`);
+  if (contact?.role) lines.push(`title: ${contact.role}`);
+  if (contact?.isOwner) lines.push('role: owner');
+  else if (contact?.isOperator) lines.push('role: operator');
+  if (caller.accessRole) lines.push(`access role: ${caller.accessRole} (what they may see/do is enforced by this role)`);
+  if (contact?.slackIds.length) lines.push(`slack: ${contact.slackIds[0]}`);
   // Delivery routing is stated EXPLICITLY, not left to inference. A long web session (whose
   // opening brief is many compactions gone) otherwise resolves "who gets this deliverable" from
   // the ambient workspace — where the owner is named on every other line — and DMs the wrong
