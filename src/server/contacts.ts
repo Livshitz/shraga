@@ -152,8 +152,10 @@ export function formatUserBlock(contact: Contact | null, caller: CallerIdentity 
   const lines = [`name: ${contact?.name ?? caller.name ?? email!.split('@')[0]}`];
   if (email) lines.push(`email: ${email}`);
   if (contact?.role) lines.push(`title: ${contact.role}`);
-  if (contact?.isOwner) lines.push('role: owner');
-  else if (contact?.isOperator) lines.push('role: operator');
+  // The enforced access role is authoritative; the contact's legacy owner/operator flag is shown only when no
+  // access role is known — printing both ("role: operator" + "access role: analyst") misleads the agent.
+  if (!caller.accessRole && contact?.isOwner) lines.push('role: owner');
+  else if (!caller.accessRole && contact?.isOperator) lines.push('role: operator');
   if (caller.accessRole) lines.push(`access role: ${caller.accessRole} (what they may see/do is enforced by this role)`);
   if (contact?.slackIds.length) lines.push(`slack: ${contact.slackIds[0]}`);
   // Delivery routing is stated EXPLICITLY, not left to inference. A long web session (whose
