@@ -356,15 +356,15 @@ export class Policy {
    *    by that authenticated user, so it re-resolves exactly as their login would NOW: a revoked/downgraded creator
    *    runs with their current role. The session floor (taint) still caps it at turn time.
    *    A DKIM-verified email, a Slack sender, a Google-comment author or an api key carrying an owner address is NOT owner.
-   * 3. First matching binding. `internal`, `slack` and `gdoc` principals with an email ALSO match bindings as that email's
-   *    verified login would (`kind:"user"` view) — so Slack senders resolve through the same email bindings as the
-   *    web, never to owner. Their own-kind bindings (`kind:"slack"`, id) still apply; the earliest binding wins.
+   * 3. First matching binding. `internal`, `slack`, `gdoc` and `email` principals with an email ALSO match bindings as that
+   *    email's verified login would (`kind:"user"` view) — so Slack and mail senders resolve through the same email
+   *    bindings as the web, never to owner. Only when VERIFIED: an unproven From gets no login view. Their own-kind bindings (`kind:"slack"`, id) still apply; the earliest binding wins.
    * 4. Default role.
    */
   public resolve(p: Principal): Resolved {
     if (isSystemPrincipal(p)) return this.resolved(OPERATOR_ROLE);
     if ((p.kind === 'user' || p.kind === 'internal') && p.verified && p.email && isOwnerEmail(p.email)) return this.resolved(OWNER_ROLE);
-    const asUser = (p.kind === 'internal' || p.kind === 'slack' || p.kind === 'gdoc') && p.verified && p.email
+    const asUser = (p.kind === 'internal' || p.kind === 'slack' || p.kind === 'gdoc' || p.kind === 'email') && p.verified && p.email
       ? fromAuthUser({ uid: String(p.attrs.uid ?? p.attrs.slackUserId ?? p.email), email: p.email }) : undefined;
     const best = Math.min(this.firstBinding(p), asUser ? this.firstBinding(asUser) : Infinity);
     return this.resolved(best === Infinity ? this.compiled.file.default : this.compiled.file.bindings[best].role);

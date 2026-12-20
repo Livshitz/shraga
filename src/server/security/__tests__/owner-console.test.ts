@@ -149,7 +149,8 @@ describe('as the active instance', () => {
       { kind: 'user', email: OWNER },
       { kind: 'user', email: BOB },
       { kind: 'user', email: `stranger-${T}@x.test` },
-      { kind: 'email', email: BOB, verified: true }, // an email channel carrying a user-bound address is not that user
+      { kind: 'email', email: BOB, verified: true }, // a verified mail sender resolves through that email's bindings
+      { kind: 'email', email: BOB }, // an unproven From does not
       { kind: 'apikey', id: 'k1', email: OWNER, role: 'guest' },
       { kind: 'apikey', id: 'k2', email: OWNER },
       { kind: 'internal', id: OWNER, email: OWNER, lane: 'scheduler' },
@@ -172,7 +173,7 @@ describe('as the active instance', () => {
     });
     // main's resolution: internal-for-owner (a no-human lane acting for an OWNERS email) resolves as owner — see
     // resolution-agreement.test.ts. The owner ROUTES still refuse internal tokens (requireOwner), tested below.
-    expect(results.map(r => r.role)).toEqual(['owner', 'member', 'anonymous', 'anonymous', 'guest', 'owner', 'owner', 'anonymous']);
+    expect(results.map(r => r.role)).toEqual(['owner', 'member', 'anonymous', 'member', 'anonymous', 'guest', 'owner', 'owner', 'anonymous']);
     expect((await call(ownerTok, 'POST', '/api/owner/policy/test', { kind: 'martian', email: 'x@y' })).status).toBe(400);
   }));
 

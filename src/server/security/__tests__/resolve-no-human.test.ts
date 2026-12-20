@@ -99,9 +99,24 @@ describe('Slack principal resolves through email bindings like a verified login,
     expect(pol.resolve(fromSlack('U5', { email: 'op@team.test' })).role).toBe('guest');
   });
 
-  test('email senders and api keys are unchanged (no email→user view)', () => {
+  test('a VERIFIED email sender resolves exactly like a Slack sender with that email (never owner)', () => {
     const pol = policy();
-    expect(pol.resolve(fromEmailSender('op@team.test', true)).role).toBe('anonymous');
+    for (const email of ['op@team.test', 'dev@team.test', OWNER, 'x@evil.test']) {
+      expect(pol.resolve(fromEmailSender(email, true)).role).toBe(pol.resolve(fromSlack('U1', { email })).role);
+    }
+    expect(pol.resolve(fromEmailSender('OP@team.test', true)).role).toBe('operator');
+    expect(pol.resolve(fromEmailSender(OWNER, true)).role).toBe('anonymous');
+  });
+
+  test('an UNVERIFIED From stays at the default role, whatever address it claims', () => {
+    const pol = policy();
+    for (const email of ['op@team.test', 'dev@team.test', OWNER]) {
+      expect(pol.resolve(fromEmailSender(email, false)).role).toBe('anonymous');
+    }
+  });
+
+  test('api keys are unchanged (no email→user view)', () => {
+    const pol = policy();
     expect(pol.resolve(fromApiKey({ id: 'k1', uid: 'u', email: OWNER })).role).toBe('anonymous');
   });
 });
