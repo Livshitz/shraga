@@ -12,6 +12,9 @@ function fakeCgroup(pids: string[]) {
   mkdirSync(svc);
   writeFileSync(path.join(svc, 'cgroup.procs'), pids.join('\n') + '\n');
   writeFileSync(path.join(svc, 'cgroup.subtree_control'), '');
+  // heavy/ as a pre-leaf restart finds it: one adopted job still in it
+  mkdirSync(path.join(svc, 'heavy'));
+  writeFileSync(path.join(svc, 'heavy', 'cgroup.procs'), '201\n');
   const selfCgroup = path.join(root, 'self');
   writeFileSync(selfCgroup, '0::/svc\n');
   return { root, svc, selfCgroup };
@@ -37,9 +40,13 @@ describe('compute cap', () => {
     expect(readFileSync(path.join(svc, 'cgroup.subtree_control'), 'utf-8')).toBe('+cpu +memory +pids');
     // A plain file stands in for cgroup.procs, so the last write wins: the last pid moved.
     expect(readFileSync(path.join(svc, 'main', 'cgroup.procs'), 'utf-8')).toBe('102');
-    expect(readFileSync(path.join(svc, 'heavy', 'memory.max'), 'utf-8')).toBe('1G');
+    expect(readFileSync(path.join(svc, 'heavy', 'memory.max'), 'utf-8')).toBe('2560M');
+    // no group-wide throttle zone: it stalled every neighbour of one big job (#577)
+    expect(readFileSync(path.join(svc, 'heavy', 'memory.high'), 'utf-8')).toBe('max');
     expect(readFileSync(path.join(svc, 'heavy', 'cpu.max'), 'utf-8')).toBe('100000 100000');
-    expect(capShellPrefix()).toContain(`echo $$ > '${path.join(svc, 'heavy', 'cgroup.procs')}'`);
+    // heavy/ hands controllers to its leaves, so its own pids were parked in r0 first
+    expect(readFileSync(path.join(svc, 'heavy', 'cgroup.subtree_control'), 'utf-8')).toBe('+cpu +memory +pids');
+    expect(readFileSync(path.join(svc, 'heavy', 'r0', 'cgroup.procs'), 'utf-8')).toBe('201');
   });
 
   test('a second init from inside main/ resolves the same service cgroup', () => {
@@ -70,15 +77,22 @@ describe('compute cap', () => {
     expect(cmd).toBe(capShellPrefix() + 'python3 an.py');
   });
 
-  test('the prefix moves the shell for real and never fails the command', () => {
+  test('each command gets its own leaf with its own memory.max; the command never fails', () => {
     const { root, svc, selfCgroup } = fakeCgroup(['101']);
     initComputeCap({ root, selfCgroup });
     const r = Bun.spawnSync(['/bin/sh', '-c', capShellPrefix() + 'echo $$; exit 7']);
     expect(r.exitCode).toBe(7);
-    expect(readFileSync(path.join(svc, 'heavy', 'cgroup.procs'), 'utf-8').trim()).toBe(r.stdout.toString().trim());
-    // Unwritable target: silent, command still runs.
-    chmodSync(path.join(svc, 'heavy', 'cgroup.procs'), 0o444);
+    const leaf = path.join(svc, 'heavy', 'r' + r.stdout.toString().trim());
+    expect(readFileSync(path.join(leaf, 'cgroup.procs'), 'utf-8').trim()).toBe(r.stdout.toString().trim());
+    expect(readFileSync(path.join(leaf, 'memory.max'), 'utf-8').trim()).toBe('1G');
+    // a job's declared budget wins; a malformed one falls back to the default (never reaches the shell)
+    const big = Bun.spawnSync(['/bin/sh', '-c', capShellPrefix('2400M') + 'echo $$']);
+    expect(readFileSync(path.join(svc, 'heavy', 'r' + big.stdout.toString().trim(), 'memory.max'), 'utf-8').trim()).toBe('2400M');
+    expect(capShellPrefix('1G; rm -rf /')).toBe(capShellPrefix());
+    // Unwritable heavy/: silent, command still runs.
+    chmodSync(path.join(svc, 'heavy'), 0o555);
     const r2 = Bun.spawnSync(['/bin/sh', '-c', capShellPrefix() + 'echo ok']);
+    chmodSync(path.join(svc, 'heavy'), 0o755);
     expect(r2.stdout.toString()).toBe('ok\n');
     expect(r2.stderr.toString()).toBe('');
   });

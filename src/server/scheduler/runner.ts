@@ -542,7 +542,7 @@ async function runJobSchedule(
     ? { SHRAGA_EVENT: JSON.stringify(eventCtx), UNCLAW_EVENT: JSON.stringify(eventCtx) }
     : undefined;
   try {
-    await runCommandWithMarker(command, abortController, schedule.id, (chunk) => { output += chunk; }, extraEnv);
+    await runCommandWithMarker(command, abortController, schedule.id, (chunk) => { output += chunk; }, extraEnv, task.memoryMax);
     appendMessage(sessionId, {
       id: crypto.randomUUID(),
       role: 'assistant',
@@ -582,9 +582,9 @@ async function runJobSchedule(
 }
 
 
-function runCommandWithMarker(command: string, abortController: AbortController, scheduleId: string, onChunk?: (chunk: string) => void, extraEnv?: Record<string, string>): Promise<string> {
+function runCommandWithMarker(command: string, abortController: AbortController, scheduleId: string, onChunk?: (chunk: string) => void, extraEnv?: Record<string, string>, memoryMax?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(capShellPrefix() + command, {
+    const child = spawn(capShellPrefix(memoryMax) + command, {
       // Anchor job cwd to the dir CONTAINING the data dir, not the server's launch dir. Builtin +
       // user job commands are cwd-relative (`bun run data/scripts/X.ts`), so they must resolve
       // against DATA_DIR regardless of where/how the server was started. `process.cwd()` only worked

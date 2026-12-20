@@ -29,7 +29,8 @@ export interface EventThrottle {
 export type Task =
   | { kind: 'prompt'; prompt?: string; promptFile?: string }
   | { kind: 'bash'; command: string }
-  | { kind: 'job'; command: string };
+  /** memoryMax: this job's own compute-cap memory budget (e.g. '2400M'), for a job known to need more than the default. */
+  | { kind: 'job'; command: string; memoryMax?: string };
 
 /** Visibility: 'system' schedules + their sessions are shared with all whitelisted users; 'user' is private to createdBy. */
 export type Scope = 'system' | 'user';
