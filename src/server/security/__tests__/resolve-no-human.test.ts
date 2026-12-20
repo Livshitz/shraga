@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Policy, defaultPolicy } from '../policy.ts';
-import { fromInternal, fromSlack, fromApiKey, fromEmailSender, isSystemPrincipal, SYSTEM_UID } from '../principal.ts';
+import { fromGoogleDoc, fromInternal, fromSlack, fromApiKey, fromEmailSender, isSystemPrincipal, SYSTEM_UID } from '../principal.ts';
 import { SYSTEM_UID as BUILTINS_SYSTEM_UID } from '../../scheduler/builtins.ts';
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -80,6 +80,15 @@ describe('Slack principal resolves through email bindings like a verified login,
     expect(pol.resolve(fromSlack('U3', { email: OWNER })).role).toBe('anonymous');
     expect(pol.resolve(fromSlack('UGUEST')).role).toBe('guest');
     expect(pol.resolve(fromSlack('U4')).role).toBe('anonymous');
+  });
+
+  test('a Google-comment author resolves exactly like a Slack sender with that email (never owner)', () => {
+    const pol = policy();
+    for (const email of ['op@team.test', 'dev@team.test', OWNER, 'x@evil.test']) {
+      expect(pol.resolve(fromGoogleDoc(email)).role).toBe(pol.resolve(fromSlack('U1', { email })).role);
+    }
+    expect(pol.resolve(fromGoogleDoc('OP@team.test')).role).toBe('operator');
+    expect(pol.resolve(fromGoogleDoc(OWNER)).role).toBe('anonymous');
   });
 
   test('earliest binding wins across the slack view and the email view', () => {

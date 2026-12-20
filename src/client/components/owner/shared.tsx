@@ -18,7 +18,7 @@ export interface PolicyDoc { policy: Policy; version: string; valid: boolean; ow
 /** PUT the whole policy, guarded by the version the edit started from. */
 export type SavePolicy = (policy: Policy, version: string) => Promise<void>;
 
-export const KINDS = ['user', 'email', 'slack', 'apikey', 'internal', 'anonymous'];
+export const KINDS = ['user', 'email', 'slack', 'gdoc', 'apikey', 'internal', 'anonymous'];
 export const selectCls = 'h-7 rounded-md border border-input bg-background px-2 text-xs';
 export const inputCls = 'h-7 text-xs';
 export const thCls = 'text-left font-medium text-muted-foreground px-2 py-1 whitespace-nowrap';

@@ -10,7 +10,7 @@ import { apiKeyPrincipal } from '../api-keys.ts';
 import { getOwners } from '../owners.ts';
 import { canonical, type AuditEventType } from './audit.ts';
 import { matches, validatePolicy, type BindingMatch, type PolicyFile } from './policy.ts';
-import { anonymous, fromAuthUser, fromEmailSender, fromInternal, fromSlack, type Principal } from './principal.ts';
+import { anonymous, fromAuthUser, fromEmailSender, fromGoogleDoc, fromInternal, fromSlack, type Principal } from './principal.ts';
 import { requireInteractive, requireOwner } from './owner-only.ts';
 import { revocablePrincipalId, revokeTokens } from './revocation.ts';
 import { resolvePrincipal, security, type SecurityRuntime } from './runtime.ts';
@@ -85,7 +85,7 @@ function commit(req: Request, res: Response, sec: SecurityRuntime, next: PolicyF
   return true;
 }
 
-const KINDS = ['user', 'email', 'slack', 'apikey', 'internal', 'anonymous'];
+const KINDS = ['user', 'email', 'slack', 'gdoc', 'apikey', 'internal', 'anonymous'];
 
 /** A principal built by the SAME builders the channels use, from `{ kind, id?, email?, verified?, lane?, role?, attrs? }`.
  *  `role` (apikey only) = the key's role cap; for an apikey, `email` is the creator. */
@@ -100,6 +100,7 @@ export function principalFromDescriptor(d: any): Principal {
     case 'user': p = fromAuthUser({ uid: who!, email }); break;
     case 'email': p = fromEmailSender(who!, d?.verified === true); break;
     case 'slack': p = fromSlack(who!, { email }); break;
+    case 'gdoc': p = fromGoogleDoc(email ?? who!); break;
     case 'apikey': p = apiKeyPrincipal({ id: id ?? 'console-test', uid: str(attrs.uid) ?? who!, email: email ?? '', role: str(d?.role) ?? str(attrs.role) }); break;
     case 'internal': p = fromInternal({ uid: who!, email, lane }); break;
     default: p = anonymous();
