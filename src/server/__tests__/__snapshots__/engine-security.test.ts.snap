@@ -43,6 +43,7 @@ exports[`flag OFF: spawn config is today's matches the pre-enforcement snapshot 
     "UNCLAW_USER_UID": "u-sec",
   },
   "extraArgKeys": [
+    "strict-mcp-config",
     "mcp-config",
   ],
   "hooks": {

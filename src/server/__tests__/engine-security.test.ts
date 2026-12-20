@@ -162,7 +162,8 @@ describe('flag ON: the engine applies the effective profile', () => {
     expect(o.tools).toEqual(['ToolSearch']);
     expect(o.allowedTools).toEqual(['ToolSearch']);
     expect(mcpFile).toBeUndefined();
-    expect(o.extraArgs).toBeUndefined();
+    // Only the strict flag: cwd's .mcp.json must never start servers outside the (empty) profile.
+    expect(o.extraArgs).toEqual({ 'strict-mcp-config': null });
     expect(Object.keys(o.mcpServers)).toEqual(['security']);
     expect(o.mcpServers.security.type).toBe('sdk');
     expect(await hookDecision(o, 'Read', { file_path: 'a' })).toBe('deny');

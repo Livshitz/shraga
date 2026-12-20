@@ -512,9 +512,13 @@ export class ClaudeCodeEngine implements AgentEngine {
     const mcpServers = eff
       ? filterMcpServers(opts.mcpServers, eff.profile)
       : opts.mcpServers && poolMcpServers(opts.mcpServers);
+    // --strict-mcp-config: mcp-config is the ONLY server source. Without it settingSources:['project'] also
+    // makes the CLI start every server in cwd's .mcp.json (APP_ROOT), outside the profile filter and the pool —
+    // restricted turns saw ~22 credential-less servers die as "Connection closed".
+    options['extraArgs'] = { ...(options['extraArgs'] as Record<string, string | null> | undefined), 'strict-mcp-config': null };
     if (mcpServers && Object.keys(mcpServers).length > 0) {
       mcpConfigFile = writeMcpConfigFile(mcpServers);
-      options['extraArgs'] = { ...(options['extraArgs'] as Record<string, string> | undefined), 'mcp-config': mcpConfigFile.path };
+      options['extraArgs'] = { ...(options['extraArgs'] as Record<string, string | null>), 'mcp-config': mcpConfigFile.path };
     }
     // `escalate` is an in-process SDK server (no credentials): `options.mcpServers` hands the CLI only its name.
     if (guard && eff && allowsEscalate(eff.profile)) {
