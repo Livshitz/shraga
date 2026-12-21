@@ -1,4 +1,4 @@
-import { listCliModels } from 'ai.libx.js/models';
+import { latestClaudeModel, listCliModels } from 'ai.libx.js/models';
 
 /** Model used when neither directives nor config specify one. Always passed
  * explicitly to the SDK — the CLI's own default silently drifts (it picked
@@ -6,8 +6,10 @@ import { listCliModels } from 'ai.libx.js/models';
  *
  * Shared because the UI must name the SAME default the server will actually run:
  * a second literal in the client drifts out of date and makes the header report a
- * model no turn would use. */
-export const DEFAULT_MODEL = 'claude-sonnet-5';
+ * model no turn would use.
+ *
+ * The newest Sonnet in ai.libx.js's catalog: it moves only with an ai.libx.js bump. */
+export const DEFAULT_MODEL = latestClaudeModel('sonnet')!;
 
 /** Default for the `cursor` engine, named here for the same reason. */
 export const DEFAULT_CURSOR_MODEL = 'cursor/composer-2.5';
