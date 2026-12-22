@@ -4,7 +4,8 @@
 import type { ServerFeature, FeatureContext } from '../features.ts';
 import { registerSlackIngress } from 'mcp-slack-use/src/ingress.ts';
 import { subscribeEvents } from '../events/bus.ts';
-import { postMessage, resolveUserMentions } from './api.ts';
+import { postMessage } from './api.ts';
+import { outboundMentions } from './mention-rewrite.ts';
 import { runAgentTurn, shouldRespond, onReplied, retrySlackSession, setBroadcast } from './bot.ts';
 import { handleSlackInteraction } from './questions.ts';
 import { registerSlackOAuthRoutes } from './oauth.ts';
@@ -50,7 +51,7 @@ export const slackFeature: ServerFeature = {
       // ingress expects a void-returning handler; handleSlackInteraction's boolean is
       // unobserved here, so await it and discard — same execution, no behavior change.
       onInteraction: async (p: any) => { await handleSlackInteraction(p); },
-      finalTransform: resolveUserMentions,
+      finalTransform: outboundMentions,
     });
   },
 

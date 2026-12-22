@@ -18,6 +18,7 @@ import {
   getChannelName, getUserName, getUserProfile, resolveUserMentions, isSupportedFile, SUPPORTED_FILE_MIMES,
   downloadSlackFileBuffer,
 } from './api.ts';
+import { outboundMentions } from './mention-rewrite.ts';
 import { pipeAgentReply, type AgentEvent, type IngressMessage } from 'mcp-slack-use/src/ingress.ts';
 import { makeSlackQuestionHandler } from './questions.ts';
 import * as contacts from '../contacts.ts';
@@ -398,7 +399,7 @@ export async function retrySlackSession(session: SessionMeta, prompt: string): P
 
   try {
     const replyTs = await pipeAgentReply(
-      { channel, threadTs, useUserToken, transform: undefined, finalTransform: resolveUserMentions },
+      { channel, threadTs, useUserToken, transform: undefined, finalTransform: outboundMentions },
       pumpStream(
         streamChat({
           // Recovery has no live human (the Slack sender id isn't persisted): the session's owner, marked internal.

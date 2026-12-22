@@ -57,3 +57,11 @@ export function rewriteSlackMentions(text: string): { text: string; changed: boo
   }
   return { text: result, changed };
 }
+
+/**
+ * `finalTransform` of a streamed thread reply: keep real `<@U…>` tags, turn display names into tags.
+ * Never `resolveUserMentions` here: that is the INBOUND direction and strips the tags the agent wrote.
+ */
+export async function outboundMentions(text: string): Promise<string> {
+  return rewriteSlackMentions(text).text;
+}
