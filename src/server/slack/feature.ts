@@ -52,6 +52,7 @@ export const slackFeature: ServerFeature = {
       // unobserved here, so await it and discard — same execution, no behavior change.
       onInteraction: async (p: any) => { await handleSlackInteraction(p); },
       finalTransform: outboundMentions,
+      boxes: true,
     });
   },
 

@@ -20,6 +20,7 @@ import {
 } from './api.ts';
 import { outboundMentions } from './mention-rewrite.ts';
 import { pipeAgentReply, type AgentEvent, type IngressMessage } from 'mcp-slack-use/src/ingress.ts';
+import { DETAILS_TITLE, ANSWER_TITLE, NOTES_TITLE } from 'mcp-slack-use/src/reply.ts';
 import { makeSlackQuestionHandler } from './questions.ts';
 import * as contacts from '../contacts.ts';
 import { fromInternal, fromSlack, type Principal } from '../security/principal.ts';
@@ -39,6 +40,14 @@ const isDownloadable = (f: { url_private?: string; mimetype?: string; size?: num
 // so a drop-in bot responds only to @mentions and DMs.
 const AGENT_CHANNEL = process.env.SLACK_AGENT_CHANNEL || '';
 const SLACK_UID = 'slack-bot';
+
+/** How the agent marks the parts of a long answer; mcp-slack-use `reply.ts` turns the marks into closed boxes. */
+const REPLY_FORMAT = [
+  `FORMAT of your final reply here (this wins over "bottom line first"): when the answer needs more than a few lines, write it in two parts, each heading alone on its own line:`,
+  `**${DETAILS_TITLE}**\n(numbers, tables, method, everything a reader may skip)\n**${ANSWER_TITLE}**\n(the answer in 1-4 plain lines, then the next step)`,
+  `The first part is shown as a CLOSED box, the second is always visible at the bottom. The short answer must stand on its own: any question to the reader, approval you need, warning, or "this number is shaky" goes in it, never only in the details. A short reply needs no headings.`,
+  `Finish all tool calls, housekeeping too, before writing the final reply. Text you write between tool calls is boxed as "${NOTES_TITLE}" once you are done, so never leave a finding or question only there.`,
+].join('\n');
 
 type Broadcast = (data: object) => void;
 let broadcastFn: Broadcast = () => {};
@@ -87,7 +96,7 @@ export async function shouldRespond(msg: IngressMessage): Promise<boolean> {
 
 // ── Shared stream pump ─────────────────────────────────────────────────────────
 // Drive a streamChat generator: accumulate assistant blocks, mirror to the web UI via broadcast,
-// yield the events the SlackStreamer consumes (text_delta / tool_use), then persist the assistant
+// yield the events the SlackStreamer consumes (text_delta / notice / tool_use), then persist the assistant
 // message. The ingress finishes the streamer after this generator returns.
 async function* pumpStream(
   gen: AsyncGenerator<WsEvent>,
@@ -115,14 +124,14 @@ async function* pumpStream(
         yield { type: 'tool_use', tool: ev.tool, toolUseId: ev.toolUseId, input: ev.input };
       } else if (ev.type === 'error') {
         // Slack gets it as text (it has no block renderer); the transcript gets a real error block.
-        yield { type: 'text_delta', text: `\n⚠️ ${ev.message}` };
+        yield { type: 'notice', text: `\n⚠️ ${ev.message}` };
       }
       if (terminal) break;
     }
     if (acc.stopReason === 'max_turns_reached') {
       const notice = '\n\n---\n⚠️ _Reached the maximum number of steps for this turn. Reply "continue" to pick up where I left off._';
       acc.push({ type: 'text_delta', text: notice });
-      yield { type: 'text_delta', text: notice };
+      yield { type: 'notice', text: notice };
     }
   } finally {
     if (partialInterval) clearInterval(partialInterval);
@@ -275,7 +284,7 @@ export async function* runAgentTurn(msg: IngressMessage): AsyncGenerator<AgentEv
   const replyCtx = `Slack channel: ${channel}, thread_ts: ${threadTs}`;
   appendMessage(sessionId, {
     id: crypto.randomUUID(), role: 'user',
-    blocks: [{ type: 'context', label: 'Slack reply coordinates', text: `${replyCtx}\nYour text responses are AUTOMATICALLY streamed to this Slack conversation — do NOT use post_slack_message to reply. Only use post_slack_files (with these coordinates) to share files/images, post_slack_card (with these coordinates) when the answer is a table/fields/chart or needs a button click, or post_slack_message to post in a DIFFERENT channel.` }],
+    blocks: [{ type: 'context', label: 'Slack reply coordinates', text: `${replyCtx}\nYour text responses are AUTOMATICALLY streamed to this Slack conversation — do NOT use post_slack_message to reply. Only use post_slack_files (with these coordinates) to share files/images, post_slack_card (with these coordinates) when the answer is a table/fields/chart or needs a button click, or post_slack_message to post in a DIFFERENT channel.\n${REPLY_FORMAT}` }],
     channel: 'slack',
   });
 
@@ -399,7 +408,7 @@ export async function retrySlackSession(session: SessionMeta, prompt: string): P
 
   try {
     const replyTs = await pipeAgentReply(
-      { channel, threadTs, useUserToken, transform: undefined, finalTransform: outboundMentions },
+      { channel, threadTs, useUserToken, transform: undefined, finalTransform: outboundMentions, boxes: true },
       pumpStream(
         streamChat({
           // Recovery has no live human (the Slack sender id isn't persisted): the session's owner, marked internal.

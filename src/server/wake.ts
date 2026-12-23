@@ -12,6 +12,8 @@ import { appendMessage, getSession, type ConvBlock } from './sessions.ts';
 import { addUnread } from './unread.ts';
 import { postMessage } from './slack/api.ts';
 import { findSlackSessionBySessionId } from './slack/sessions.ts';
+import { outboundMentions } from './slack/mention-rewrite.ts';
+import { pipeAgentReply, type AgentEvent } from 'mcp-slack-use/src/ingress.ts';
 
 const PREFIX = '[wake]';
 
@@ -52,6 +54,14 @@ export async function deliverToSession(i: { sessionId: string; uid: string; text
     .catch((e) => console.error(`${PREFIX} slack deliver failed:`, (e as Error)?.message));
 }
 
+/** A finished turn as the events a live Slack reply is made of, so a woken reply looks the same. */
+async function* slackEvents(blocks: ConvBlock[]): AsyncGenerator<AgentEvent> {
+  for (const b of blocks) {
+    if (b.type === 'text') yield { type: 'text_delta', text: b.text };
+    else if (b.type === 'tool_use') yield { type: 'tool_use', tool: b.tool };
+  }
+}
+
 export type WakeOutcome = 'woke' | 'no-session' | 'not-ready' | 'no-output';
 
 /**
@@ -89,7 +99,7 @@ export async function wakeSession(i: {
   addUnread(i.uid, i.sessionId, text.slice(0, 120) || i.unreadFallback!, 'proactive', i.title);
   const slack = findSlackSessionBySessionId(i.sessionId);
   // Nothing to say out loud when there is no text — but the badge above still went up.
-  if (slack && text) await postMessage(slack.channel, text, slack.threadTs, slack.useUserToken)
+  if (slack && text) await pipeAgentReply({ ...slack, finalTransform: outboundMentions, boxes: true, live: false }, slackEvents(blocks))
     .catch((e) => console.error(`${PREFIX} slack deliver failed:`, (e as Error)?.message));
   return text ? 'woke' : 'no-output';
 }
