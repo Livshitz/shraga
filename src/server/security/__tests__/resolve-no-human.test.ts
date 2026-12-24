@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Policy, defaultPolicy } from '../policy.ts';
-import { fromGoogleDoc, fromInternal, fromSlack, fromApiKey, fromEmailSender, isSystemPrincipal, SYSTEM_UID } from '../principal.ts';
+import { fromGoogleDoc, fromInternal, fromPhone, fromSlack, fromApiKey, fromEmailSender, isSystemPrincipal, SYSTEM_UID } from '../principal.ts';
 import { SYSTEM_UID as BUILTINS_SYSTEM_UID } from '../../scheduler/builtins.ts';
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -89,6 +89,18 @@ describe('Slack principal resolves through email bindings like a verified login,
     }
     expect(pol.resolve(fromGoogleDoc('OP@team.test')).role).toBe('operator');
     expect(pol.resolve(fromGoogleDoc(OWNER)).role).toBe('anonymous');
+  });
+
+  test('a phone sender resolves exactly like a Slack sender with that email (never owner); unproven or unknown stays at the default', () => {
+    const pol = policy();
+    const phone = (email?: string, verified = true) => pol.resolve(fromPhone('+972541234567', { email, verified })).role;
+    for (const email of ['op@team.test', 'dev@team.test', OWNER, 'x@evil.test']) {
+      expect(phone(email)).toBe(pol.resolve(fromSlack('U1', { email })).role);
+    }
+    expect(phone('op@team.test')).toBe('operator');
+    expect(phone(OWNER)).toBe('anonymous');
+    expect(phone('op@team.test', false)).toBe('anonymous');
+    expect(phone()).toBe('anonymous');
   });
 
   test('earliest binding wins across the slack view and the email view', () => {

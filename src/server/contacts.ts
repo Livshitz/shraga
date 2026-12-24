@@ -7,6 +7,8 @@ export interface Contact {
   name: string;
   emails: string[];
   slackIds: string[];
+  /** E.164 (`+972541234567`). Proves identity on phone channels, so only an owner sets it (`setPhones`), never a channel. */
+  phones?: string[];
   role?: string;
   isOperator: boolean;
   isOwner?: boolean;
@@ -18,14 +20,17 @@ const CONTACTS_PATH = dataPath('contacts.json');
 let contacts: Contact[] = [];
 let byEmail = new Map<string, Contact>();
 let bySlackId = new Map<string, Contact>();
+let byPhone = new Map<string, Contact>();
 let dirty = false;
 
 function rebuildIndexes() {
   byEmail = new Map();
   bySlackId = new Map();
+  byPhone = new Map();
   for (const c of contacts) {
     for (const e of c.emails) byEmail.set(e.toLowerCase(), c);
     for (const s of c.slackIds) bySlackId.set(s, c);
+    for (const p of c.phones ?? []) byPhone.set(p, c);
   }
 }
 
@@ -46,9 +51,18 @@ function save() {
 
 load();
 
-export function find(opts: { email?: string; slackId?: string }): Contact | null {
+/** Any common spelling of an INTERNATIONAL number → E.164, else undefined. A local number (`054…`) is refused: guessing
+ *  its country could hand one person's access to another. */
+export function normalizePhone(raw?: string | null): string | undefined {
+  const s = String(raw ?? '').trim().replace(/[\s().-]/g, '').replace(/^00/, '+');
+  return /^\+[1-9]\d{7,14}$/.test(s) ? s : undefined;
+}
+
+export function find(opts: { email?: string; slackId?: string; phone?: string }): Contact | null {
   if (opts.email) { const c = byEmail.get(opts.email.toLowerCase()); if (c) return c; }
   if (opts.slackId) { const c = bySlackId.get(opts.slackId); if (c) return c; }
+  const phone = normalizePhone(opts.phone);
+  if (phone) { const c = byPhone.get(phone); if (c) return c; }
   return null;
 }
 
@@ -58,6 +72,7 @@ function mergeContacts(a: Contact, b: Contact): Contact {
     name: b.lastSeen >= a.lastSeen ? (b.name || a.name) : (a.name || b.name),
     emails: [...new Set([...a.emails, ...b.emails])],
     slackIds: [...new Set([...a.slackIds, ...b.slackIds])],
+    ...(a.phones?.length || b.phones?.length ? { phones: [...new Set([...(a.phones ?? []), ...(b.phones ?? [])])] } : {}),
     role: (b.lastSeen >= a.lastSeen ? b.role : a.role) || a.role || b.role,
     isOperator: a.isOperator || b.isOperator,
     isOwner: a.isOwner || b.isOwner,
@@ -129,6 +144,24 @@ export function upsert(opts: { email?: string; slackId?: string; name?: string; 
   rebuildIndexes();
   save();
   console.log(`[contacts] New: ${contact.name} (${[...contact.emails, ...contact.slackIds].join(', ')})`);
+  return contact;
+}
+
+/** Replace a contact's phones. Throws on an unknown contact, a number that is not international, or one another contact holds. */
+export function setPhones(id: string, raw: string[]): Contact {
+  const contact = contacts.find(c => c.id === id);
+  if (!contact) throw new Error('No such contact');
+  const phones = [...new Set(raw.map(r => {
+    const p = normalizePhone(r);
+    if (!p) throw new Error(`"${r}" is not an international phone number (e.g. +972541234567)`);
+    const holder = byPhone.get(p);
+    if (holder && holder !== contact) throw new Error(`${p} already belongs to ${holder.name}`);
+    return p;
+  }))];
+  if (phones.length) contact.phones = phones; else delete contact.phones;
+  dirty = true;
+  rebuildIndexes();
+  save();
   return contact;
 }
 

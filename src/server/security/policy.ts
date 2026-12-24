@@ -69,7 +69,7 @@ export function defaultPolicy(): PolicyFile {
 }
 
 const RATE_RE = /^\d+(\/[smhd])?$/;
-const KINDS = new Set(['user', 'email', 'slack', 'gdoc', 'apikey', 'internal', 'anonymous']);
+const KINDS = new Set(['user', 'email', 'slack', 'gdoc', 'phone', 'apikey', 'internal', 'anonymous']);
 const strArr = (v: unknown) => Array.isArray(v) && v.every(x => typeof x === 'string');
 
 function validateMatch(m: any, where: string, errs: string[]) {
@@ -355,8 +355,8 @@ export class Policy {
    *    (wake, web-retry, scheduler with a user `createdBy`, slack-retry, the agent's scoped token). That run was started
    *    by that authenticated user, so it re-resolves exactly as their login would NOW: a revoked/downgraded creator
    *    runs with their current role. The session floor (taint) still caps it at turn time.
-   *    A DKIM-verified email, a Slack sender, a Google-comment author or an api key carrying an owner address is NOT owner.
-   * 3. First matching binding. `internal`, `slack`, `gdoc` and `email` principals with an email ALSO match bindings as that
+   *    A DKIM-verified email, a Slack sender, a Google-comment author, a phone sender or an api key carrying an owner address is NOT owner.
+   * 3. First matching binding. `internal`, `slack`, `gdoc`, `phone` and `email` principals with an email ALSO match bindings as that
    *    email's verified login would (`kind:"user"` view) — so Slack and mail senders resolve through the same email
    *    bindings as the web, never to owner. Only when VERIFIED: an unproven From gets no login view. Their own-kind bindings (`kind:"slack"`, id) still apply; the earliest binding wins.
    * 4. Default role.
@@ -364,7 +364,7 @@ export class Policy {
   public resolve(p: Principal): Resolved {
     if (isSystemPrincipal(p)) return this.resolved(OPERATOR_ROLE);
     if ((p.kind === 'user' || p.kind === 'internal') && p.verified && p.email && isOwnerEmail(p.email)) return this.resolved(OWNER_ROLE);
-    const asUser = (p.kind === 'internal' || p.kind === 'slack' || p.kind === 'gdoc' || p.kind === 'email') && p.verified && p.email
+    const asUser = (p.kind === 'internal' || p.kind === 'slack' || p.kind === 'gdoc' || p.kind === 'phone' || p.kind === 'email') && p.verified && p.email
       ? fromAuthUser({ uid: String(p.attrs.uid ?? p.attrs.slackUserId ?? p.email), email: p.email }) : undefined;
     const best = Math.min(this.firstBinding(p), asUser ? this.firstBinding(asUser) : Infinity);
     return this.resolved(best === Infinity ? this.compiled.file.default : this.compiled.file.bindings[best].role);

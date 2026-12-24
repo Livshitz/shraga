@@ -143,7 +143,7 @@ Example policy: [`defaults/security/policy.example.json`](../../../defaults/secu
   default). Owner applies to an interactive login, a lane acting for that login, or an **uncapped** API key
   of an owner. A Slack sender or email carrying an owner address is not owner.
 - **Bindings are first-match** in file order, on `kind` / `id` / `emailIn` / `domain` / `verified`; no match ⇒
-  `default`. Slack senders, Google-comment authors (`gdoc`), **verified** email senders and lanes with an email also match as
+  `default`. Slack senders, Google-comment authors (`gdoc`), phone senders (`phone`; an owner puts the number on the person in Owner Console → People), **verified** email senders and lanes with an email also match as
   that email's login would; an unverified From never does.
 - **Login gate (Firebase):** a login is admitted iff `OWNERS` or it resolves at/above `member` rank
   (`loginAllowed`, `runtime.ts`; re-checked on MCP OAuth refresh); otherwise 403 `User not in whitelist`. Fails closed: invalid policy or no runtime ⇒

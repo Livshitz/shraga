@@ -7,11 +7,12 @@ import { ApiKeysTab } from './ApiKeysTab';
 import { AuditTab } from './AuditTab';
 import { BindingsTab } from './BindingsTab';
 import { BlocklistTab } from './BlocklistTab';
+import { PeopleTab } from './PeopleTab';
 import { PrincipalsTab } from './PrincipalsTab';
 import { RolesTab } from './RolesTab';
 import { ErrorBox, type OwnerCall, type Policy, type PolicyDoc } from './shared';
 
-const TABS = [['roles', 'Roles & Profiles'], ['bindings', 'Bindings'], ['principals', 'Principals'], ['keys', 'API keys'], ['blocks', 'Blocklist'], ['audit', 'Audit']] as const;
+const TABS = [['roles', 'Roles & Profiles'], ['bindings', 'Bindings'], ['people', 'People'], ['principals', 'Principals'], ['keys', 'API keys'], ['blocks', 'Blocklist'], ['audit', 'Audit']] as const;
 type Tab = (typeof TABS)[number][0];
 const TAB_KEY = 'owner-console-tab';
 
@@ -76,6 +77,7 @@ export function OwnerConsole({ call, onOpenSession, trigger }: { call: OwnerCall
           {(tab === 'roles' || tab === 'bindings') && !doc && !loadError && <p className="text-sm text-muted-foreground text-center py-8">Loading…</p>}
           {tab === 'roles' && doc && <RolesTab doc={doc} save={savePolicy} onDirty={setDirty} />}
           {tab === 'bindings' && doc && <BindingsTab doc={doc} save={savePolicy} call={call} onDirty={setDirty} />}
+          {tab === 'people' && <PeopleTab call={call} />}
           {tab === 'principals' && <PrincipalsTab call={call} onPolicyChange={loadPolicy} ownerIds={doc?.ownerIds ?? []} />}
           {tab === 'keys' && <ApiKeysTab call={call} roles={roles} />}
           {tab === 'blocks' && <BlocklistTab call={call} onPolicyChange={loadPolicy} />}

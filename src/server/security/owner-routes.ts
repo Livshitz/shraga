@@ -7,11 +7,13 @@ import { Router, type Request, type Response } from 'express';
 import { requireAuth, type AuthUser } from '../auth.ts';
 import { apiKeyRouter } from '../api-key-routes.ts';
 import { apiKeyPrincipal } from '../api-keys.ts';
+import * as contacts from '../contacts.ts';
 import { getOwners } from '../owners.ts';
 import { canonical, type AuditEventType } from './audit.ts';
 import { matches, validatePolicy, type BindingMatch, type PolicyFile } from './policy.ts';
-import { anonymous, fromAuthUser, fromEmailSender, fromGoogleDoc, fromInternal, fromSlack, type Principal } from './principal.ts';
+import { anonymous, fromAuthUser, fromEmailSender, fromGoogleDoc, fromInternal, fromPhone, fromSlack, type Principal } from './principal.ts';
 import { requireInteractive, requireOwner } from './owner-only.ts';
+import { phonePrincipal } from './phone.ts';
 import { revocablePrincipalId, revokeTokens } from './revocation.ts';
 import { resolvePrincipal, security, type SecurityRuntime } from './runtime.ts';
 
@@ -85,7 +87,7 @@ function commit(req: Request, res: Response, sec: SecurityRuntime, next: PolicyF
   return true;
 }
 
-const KINDS = ['user', 'email', 'slack', 'gdoc', 'apikey', 'internal', 'anonymous'];
+const KINDS = ['user', 'email', 'slack', 'gdoc', 'phone', 'apikey', 'internal', 'anonymous'];
 
 /** A principal built by the SAME builders the channels use, from `{ kind, id?, email?, verified?, lane?, role?, attrs? }`.
  *  `role` (apikey only) = the key's role cap; for an apikey, `email` is the creator. */
@@ -101,6 +103,8 @@ export function principalFromDescriptor(d: any): Principal {
     case 'email': p = fromEmailSender(who!, d?.verified === true); break;
     case 'slack': p = fromSlack(who!, { email }); break;
     case 'gdoc': p = fromGoogleDoc(email ?? who!); break;
+    // As a phone channel would: the number's own contact supplies the email, never the tester.
+    case 'phone': p = phonePrincipal(who!, { verified: d?.verified !== false }); break;
     case 'apikey': p = apiKeyPrincipal({ id: id ?? 'console-test', uid: str(attrs.uid) ?? who!, email: email ?? '', role: str(d?.role) ?? str(attrs.role) }); break;
     case 'internal': p = fromInternal({ uid: who!, email, lane }); break;
     default: p = anonymous();
@@ -217,6 +221,34 @@ ownerRouter.get('/api/owner/principals', ...gate, (req, res) => {
   if (!sec) return;
   const days = clampInt(req.query.days, 7, 1, 90), limit = clampInt(req.query.limit, 200, 1, 500);
   try { res.json({ days, ...recentPrincipals(sec, Date.now() - days * 86_400_000, limit) }); } catch (e: any) { fail(res, e, 500); }
+});
+
+// ── People (contacts) ─────────────────────────────────────────────────────────
+
+/** Known people and the role a phone message from them would get (same resolution as a turn). */
+ownerRouter.get('/api/owner/contacts', ...gate, (_req, res) => {
+  const sec = runtimeOr(res);
+  if (!sec) return;
+  res.json({
+    contacts: contacts.getAll().map(({ id, name, emails, slackIds, phones = [] }) => ({
+      id, name, emails, slackIds, phones,
+      role: resolvePrincipal(sec.policy, fromPhone(phones[0] ?? 'none', { email: emails[0], verified: true })).role,
+    })),
+  });
+});
+
+/** Body: { phones: string[] } — replaces the person's phone numbers. A phone is an identity: whoever holds it gets this
+ *  person's access, hence the write gate and the audit row (contact id and count only, never the number). */
+ownerRouter.put('/api/owner/contacts/:id/phones', ...writeGate, (req, res) => {
+  const sec = runtimeOr(res, true);
+  if (!sec) return;
+  const phones = (req.body ?? {}).phones;
+  if (!Array.isArray(phones) || !phones.every(p => typeof p === 'string')) return void res.status(400).json({ error: 'Body must be { phones: string[] }' });
+  try {
+    const c = contacts.setPhones(String(req.params.id), phones);
+    sec.record({ type: 'policy.change', principal: userOf(req).principal.id, target: `contact.phones:${c.id}`, meta: { count: c.phones?.length ?? 0 } });
+    res.json({ ok: true, phones: c.phones ?? [] });
+  } catch (e: any) { fail(res, e); }
 });
 
 // ── Blocklist ─────────────────────────────────────────────────────────────────

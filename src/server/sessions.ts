@@ -34,7 +34,7 @@ export interface SessionMeta {
   /** Emails allowed to see this session (lowercase). Checked in addition to uid/scope. */
   visibleTo?: string[];
   runStatus?: 'running' | 'idle';
-  runOrigin?: 'web' | 'slack' | 'scheduler' | 'gmail';
+  runOrigin?: 'web' | 'slack' | 'scheduler' | 'gmail' | 'whatsapp';
   lastStopReason?: 'max_turns_reached' | 'error' | 'aborted';
   runRetryCount?: number;
   directives?: Directives;
@@ -488,7 +488,7 @@ export function setAutoApprove(uid: string, value: boolean): void {
 let _shuttingDown = false;
 export function setShuttingDown(): void { _shuttingDown = true; flushIndex(); }
 
-export function setRunStatus(sessionId: string, status: 'running' | 'idle', origin?: 'web' | 'slack' | 'scheduler' | 'gmail', stopReason?: SessionMeta['lastStopReason']): void {
+export function setRunStatus(sessionId: string, status: 'running' | 'idle', origin?: 'web' | 'slack' | 'scheduler' | 'gmail' | 'whatsapp', stopReason?: SessionMeta['lastStopReason']): void {
   if (_shuttingDown && status === 'idle') return;
   const sessions = loadIndex();
   const s = sessions.find((x) => x.sessionId === sessionId);

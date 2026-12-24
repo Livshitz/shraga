@@ -1,7 +1,7 @@
 // Principal = WHO is calling, normalized across channels. Pure + sync: no I/O, no imports of auth
 // (auth.ts has boot side effects). Adapters take the structural shapes the channels already hold.
 
-export type PrincipalKind = 'user' | 'email' | 'slack' | 'gdoc' | 'apikey' | 'internal' | 'anonymous';
+export type PrincipalKind = 'user' | 'email' | 'slack' | 'gdoc' | 'phone' | 'apikey' | 'internal' | 'anonymous';
 
 export interface Principal {
   /** Stable key, `<kind>:<identifier>` — used for rate buckets, audit, tokensValidAfter. */
@@ -50,6 +50,13 @@ export function fromSlack(slackUserId: string, opts: { email?: string | null; te
  *  address from Google itself (its signed notification), not from comment text. Resolves like a Slack sender. */
 export function fromGoogleDoc(email: string, attrs: Record<string, unknown> = {}): Principal {
   return make('gdoc', normalizeEmail(email) ?? email, true, email, attrs);
+}
+
+/** Someone on a phone-number channel (WhatsApp, SMS, a call). `email` comes from the contact an owner put this number on;
+ *  without one the number has no login view and stays at the default role. `verified` = the channel itself proved the
+ *  number: a WhatsApp sender is proven, an SMS or caller id can be spoofed, so that caller must pass false. */
+export function fromPhone(phone: string, opts: { email?: string | null; verified: boolean; channel?: string }): Principal {
+  return make('phone', phone, opts.verified, opts.email, opts.channel ? { channel: opts.channel } : {});
 }
 
 /** API key holder (validateApiKey shape). */

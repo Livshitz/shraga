@@ -69,6 +69,8 @@ const ROUTES: [string, string, unknown?][] = [
   ['PUT', '/api/owner/policy', { policy: {} }],
   ['POST', '/api/owner/policy/test', { kind: 'user', email: 'x@y.test' }],
   ['GET', '/api/owner/principals'],
+  ['GET', '/api/owner/contacts'],
+  ['PUT', '/api/owner/contacts/x/phones', { phones: [] }],
   ['GET', '/api/owner/blocks'],
   ['POST', '/api/owner/blocks', { match: { id: 'user:x' } }],
   ['DELETE', '/api/owner/blocks', { source: 'auto', key: 'x' }],
@@ -91,6 +93,7 @@ describe('PASSIVE standby', () => {
     expect((await call(ownerTok, 'PUT', '/api/owner/policy', { policy: {} })).status).toBe(409);
     expect((await call(ownerTok, 'POST', '/api/owner/blocks', { match: { id: 'user:x' } })).status).toBe(409);
     expect((await call(ownerTok, 'DELETE', '/api/owner/blocks', { source: 'auto', key: 'x' })).status).toBe(409);
+    expect((await call(ownerTok, 'PUT', '/api/owner/contacts/x/phones', { phones: [] })).status).toBe(409);
     expect((await call(ownerTok, 'GET', '/api/owner/policy')).status).toBe(200);
     expect((await call(ownerTok, 'GET', '/api/owner/audit?limit=1')).status).toBe(200);
   });
@@ -103,6 +106,38 @@ describe('as the active instance', () => {
     const r = await json(ownerTok, 'POST', '/api/owner/api-keys', { label: 'console-guest', role: 'guest' });
     expect(r.status).toBe(200);
     for (const [method, url, body] of ROUTES) expect({ url, status: (await call(r.body.key, method, url, body)).status }).toEqual({ url, status: 403 });
+  }));
+
+  test('phones: only valid, unshared numbers are saved; the number then carries its person\'s access', () => asActive(async () => {
+    const contacts = await import('../../contacts.ts');
+    const { phonePrincipal } = await import('../phone.ts');
+    const s = await sec();
+    const before = s.policy.current, next = s.policy.current;
+    next.bindings = [...next.bindings, { match: { kind: 'user', emailIn: [BOB] }, role: 'member' }];
+    s.policy.save(next);
+    const bob = contacts.upsert({ email: BOB, name: 'Bob' }), eve = contacts.upsert({ email: `eve-${T}@else.test`, name: 'Eve' });
+    const put = (id: string, phones: unknown) => json(ownerTok, 'PUT', `/api/owner/contacts/${id}/phones`, { phones });
+    const NUM = '+972541234567';
+
+    expect(s.policy.resolve(phonePrincipal(NUM, { verified: true })).role).toBe('anonymous');
+    expect((await put(bob.id, ['054-123-4567'])).body.error).toMatch(/not an international/);
+    expect((await put(bob.id, 'x')).status).toBe(400);
+    expect((await put('nope', [NUM])).body.error).toBe('No such contact');
+    expect(await put(bob.id, ['+972 54-123-4567', '00972541234567'])).toEqual({ status: 200, body: { ok: true, phones: [NUM] } });
+    expect(s.policy.resolve(phonePrincipal(NUM, { verified: true })).role).toBe('member');
+    expect((await json(ownerTok, 'POST', '/api/owner/policy/test', { kind: 'phone', id: NUM })).body.role).toBe('member');
+    expect((await put(eve.id, [NUM])).body.error).toMatch(/already belongs to Bob/);
+
+    const list = (await json(ownerTok, 'GET', '/api/owner/contacts')).body.contacts;
+    expect(list.find((c: any) => c.id === bob.id)).toMatchObject({ phones: [NUM], role: 'member' });
+    expect(list.find((c: any) => c.id === eve.id)).toMatchObject({ phones: [], role: 'anonymous' });
+    const audit = JSON.stringify(s.audit.query({ type: ['policy.change'], limit: 20 }).items);
+    expect(audit).toContain(`contact.phones:${bob.id}`);
+    expect(audit).not.toContain('541234567');
+
+    expect((await put(bob.id, [])).body.phones).toEqual([]);
+    expect(s.policy.resolve(phonePrincipal(NUM, { verified: true })).role).toBe('anonymous');
+    s.policy.save(before);
   }));
 
   test('PUT policy: validation errors (400), stale version (409), a valid save applies + is audited with a diff', () => asActive(async () => {
@@ -290,6 +325,7 @@ describe('as the active instance', () => {
     const keyH = { authorization: `Bearer ${key}` };
     const WRITES: [string, string, unknown?][] = [
       ['PUT', '/api/owner/policy', { policy: {}, version: 'x' }],
+      ['PUT', '/api/owner/contacts/x/phones', { phones: [] }],
       ['POST', '/api/owner/blocks', { match: { id: 'user:x' } }],
       ['DELETE', '/api/owner/blocks', { source: 'auto', key: 'x' }],
       ['POST', '/api/owner/tokens/revoke', { principalId: `user:nobody-${T}@console.test` }],
