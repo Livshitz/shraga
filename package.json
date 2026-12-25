@@ -49,7 +49,9 @@
     "build": "vite build",
     "start": "bun run src/server/index.ts",
     "typecheck": "bun run src/scripts/typecheck.ts",
-    "test": "bun test",
+    "test": "bun test --parallel=4 --timeout=60000",
+    "test:changed": "bun test --changed=origin/main --parallel=4 --timeout=60000",
+    "test:full": "bun test",
     "summarize:conversations": "bun run src/scripts/summarize-conversations.ts",
     "guard:publish": "bun -e \"const bad=Object.keys(process.env).filter(k=>/^(VITE_|FIREBASE_CONFIG)/.test(k)&&process.env[k]);if(bad.length){console.error('\\n\\u2716 Refusing to publish: '+bad.join(', ')+' set in the environment.\\n  The client build inlines these, so publishing would bake real credentials into dist/.\\n  Publish from CI (clean env), or re-run the publish under a scrubbed env (env -i).\\n');process.exit(1)}console.log('\\u2713 publish guard: no client-inlined config in env')\"",
     "prepublishOnly": "bun run guard:publish && bun run build"

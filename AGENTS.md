@@ -173,7 +173,9 @@ Verify before you call it done:
 
 ```bash
 bun run typecheck         # tsc --noEmit, must be 0 errors
-bun test                  # bun test src/
+bun run test:changed      # after an edit: only the tests it reaches (by imports), seconds
+bun run test              # the whole suite, 4 files at a time, about a minute: once before a commit
+bun run test:full         # the same tests one by one, as CI and releases run them
 bun run build             # vite build → dist/client
 bun run start             # serve the built app
 ```

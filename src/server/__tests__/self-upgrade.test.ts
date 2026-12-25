@@ -251,7 +251,7 @@ describe('supervisor.sh', () => {
     let proc: ReturnType<typeof Bun.spawn> | undefined;
     try {
       proc = Bun.spawn(['bash', script], {
-        env: { ...process.env, HEALTH_URL: `http://127.0.0.1:${server.port}/api/version`, ...env },
+        env: { ...process.env, PROBE_EVERY: '0.5', HEALTH_URL: `http://127.0.0.1:${server.port}/api/version`, ...env },
         stdout: 'pipe', stderr: 'pipe',
       });
       // The child MUST NOT outlive the test. When bun's per-test timeout fires it abandons this
@@ -313,8 +313,9 @@ describe('supervisor.sh', () => {
     let hits = 0;
     const log = await runSupervisor({
       APP_ROOT: root, PKG: 'shraga', TARGET: '0.1.99', FROM: '0.1.33',
-      RESTART_CMD: 'true', REPORT: report, BUN: 'true', BOOT_TIMEOUT: secs(15), SOAK: '12',
+      RESTART_CMD: 'true', REPORT: report, BUN: 'true', BOOT_TIMEOUT: secs(15), SOAK: secs(4),
     }, () => (++hits === 3 ? null : '0.1.99'));   // one 503 partway through the soak
+    expect(hits).toBeGreaterThan(3);   // the soak went on past the miss
 
     expect(JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).dependencies.shraga).toBe('0.1.99');
     expect(readReport(report, log).status).toBe('ok');
@@ -329,7 +330,7 @@ describe('supervisor.sh', () => {
       RESTART_CMD: 'true', REPORT: report, BUN: 'true', BOOT_TIMEOUT: secs(15), SOAK: '60',
       // dies during the soak (3 consecutive misses = the limit), then the reverted old version
       // answers again — the sequence a real rollback produces.
-    }, () => { hits++; if (hits <= 2) return '0.1.99'; if (hits <= 7) return null; return '0.1.33'; }, budget(55_000)); // ~30s of real probes: must stay under this test's own budget, not the 25s default
+    }, () => { hits++; if (hits <= 2) return '0.1.99'; if (hits <= 7) return null; return '0.1.33'; }, budget(55_000)); // real probes: must stay under this test's own budget, not the 25s default
 
     expect(JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).dependencies.shraga).toBe('0.1.33');
     expect(readReport(report, log).status).toBe('reverted');

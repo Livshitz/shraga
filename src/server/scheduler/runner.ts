@@ -114,8 +114,8 @@ const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) 
 export const DEFAULT_MAX_TURN_MS = 3 * 60 * 60_000;
 const maxTurnMs = (): number => Number(process.env.SCHEDULER_MAX_TURN_MS) || DEFAULT_MAX_TURN_MS;
 
-/** How often a `pending` run is re-checked while it waits for its terminal declaration. */
-const OUTCOME_POLL_MS = 10_000;
+/** How often a `pending` run is re-checked while it waits for its terminal declaration. `SCHEDULER_OUTCOME_POLL_MS` overrides. */
+const outcomePollMs = (): number => Number(process.env.SCHEDULER_OUTCOME_POLL_MS) || 10_000;
 
 /**
  * Resolve what the run itself declared, once its turn has ended.
@@ -179,7 +179,7 @@ async function resolveDeclaredOutcome(
       const why = deadline === stop ? 'its next scheduled window arrived first' : `deadline ${new Date(deadline).toISOString()}`;
       return { status: 'error', error: `Run declared itself still in flight and never reported a terminal outcome (${why}).` };
     }
-    await sleep(Math.min(OUTCOME_POLL_MS, deadline - Date.now()), ac.signal);
+    await sleep(Math.min(outcomePollMs(), deadline - Date.now()), ac.signal);
     declared = readOutcome(sessionId);
   }
   if (ac.signal.aborted) return { status: 'aborted' };

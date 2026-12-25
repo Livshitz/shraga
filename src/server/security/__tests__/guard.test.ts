@@ -199,7 +199,9 @@ describe('client IP', () => {
 
 describe('bounds', () => {
   test('memory stays bounded under 100k distinct principals/IPs', () => {
-    const { g } = mk({ limits: { maxKeys: 1_000, blockAfter: 1 }, enforce: () => false });
+    // Passive: every new block would rewrite blocks.json, and 200k file writes were 98% of this test's 66 s.
+    // Writing the file has its own tests above; the claim here is the size of the maps.
+    const { g } = mk({ limits: { maxKeys: 1_000, blockAfter: 1 }, enforce: () => false, isActive: () => false });
     const t0 = performance.now();
     for (let i = 0; i < 100_000; i++) {
       const ip = `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;

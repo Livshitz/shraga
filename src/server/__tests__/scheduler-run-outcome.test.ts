@@ -40,14 +40,19 @@ let writeOutcome: (sessionId: string, o: unknown) => void;
 let saveSchedules: (schedules: unknown[]) => void;
 let outcomeFile: (sessionId: string) => string;
 
+const savedPoll = process.env.SCHEDULER_OUTCOME_POLL_MS;
 beforeAll(async () => {
   stubActive = true;
+  process.env.SCHEDULER_OUTCOME_POLL_MS = '200'; // the default 10 s is waited out in full by every `pending` case
   ({ runSchedule } = await import('../scheduler/runner.ts'));
   ({ loadConversation } = await import('../sessions.ts'));
   ({ writeOutcome, outcomeFile } = await import('../scheduler/outcome.ts') as any);
   ({ saveSchedules } = await import('../scheduler/storage.ts') as any);
 });
-afterAll(() => { stubActive = false; });
+afterAll(() => {
+  stubActive = false;
+  if (savedPoll === undefined) delete process.env.SCHEDULER_OUTCOME_POLL_MS; else process.env.SCHEDULER_OUTCOME_POLL_MS = savedPoll;
+});
 
 let n = 0;
 function makeSchedule(): Schedule {

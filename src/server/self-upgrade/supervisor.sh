@@ -18,6 +18,7 @@
 #   BUN           bun binary                                  (default: bun on PATH)
 #   BOOT_TIMEOUT  seconds to wait for the version to flip     (default: 180)
 #   SOAK          seconds it must KEEP answering after that   (default: 60)
+#   PROBE_EVERY   seconds between two health probes           (default: 5)
 #
 # Exit code is advisory only — nobody is listening. The REPORT file is the real output.
 set -uo pipefail
@@ -26,6 +27,7 @@ set -uo pipefail
 BUN="${BUN:-bun}"
 BOOT_TIMEOUT="${BOOT_TIMEOUT:-180}"
 SOAK="${SOAK:-60}"
+PROBE_EVERY="${PROBE_EVERY:-5}"
 
 # ── Escape the service cgroup ─────────────────────────────────────────────────
 # Under systemd the default KillMode=control-group kills EVERY process in the unit's cgroup on
@@ -38,7 +40,7 @@ if [ -z "${UPGRADE_DETACHED:-}" ]; then
   export UPGRADE_DETACHED=1
   if command -v systemd-run >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then
     escape=(sudo -n systemd-run --scope --quiet --collect --uid="$(id -u)" --gid="$(id -g)")
-    for v in APP_ROOT PKG TARGET FROM RESTART_CMD HEALTH_URL REPORT BUN BOOT_TIMEOUT SOAK PATH UPGRADE_DETACHED; do
+    for v in APP_ROOT PKG TARGET FROM RESTART_CMD HEALTH_URL REPORT BUN BOOT_TIMEOUT SOAK PROBE_EVERY PATH UPGRADE_DETACHED; do
       escape+=("--setenv=$v=${!v-}")
     done
     exec "${escape[@]}" bash "$0"
@@ -129,7 +131,7 @@ wait_for_version() { # version timeout
   local deadline=$(( SECONDS + $2 ))
   while [ "$SECONDS" -lt "$deadline" ]; do
     reports_version "$1" && return 0
-    sleep 5
+    sleep "$PROBE_EVERY"
   done
   return 1
 }
@@ -152,7 +154,7 @@ soak() { # version seconds
       say "soak probe missed ($misses/$SOAK_MISS_LIMIT)"
       [ "$misses" -ge "$SOAK_MISS_LIMIT" ] && return 1
     fi
-    sleep 5
+    sleep "$PROBE_EVERY"
   done
   return 0
 }
