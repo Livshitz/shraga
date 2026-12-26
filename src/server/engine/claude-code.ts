@@ -1,4 +1,4 @@
-import { query, type HookCallback, type PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
+import { query, type HookCallback, type HookCallbackMatcher, type PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -253,12 +253,16 @@ async function* buildLegacyImagePrompt(text: string, images: string[], sessionId
 const TOOL_GATE_TIMEOUT_S = 3600;
 
 /** `beforeTool` as a hook: unlike canUseTool it runs for auto-approved tools too. All hooks of a call run at the same time,
- *  so it asks the profile itself first: nobody is asked about a call that is refused anyway. No answer = no. */
-export function toolGateHook(gate: ToolGate, guard: EngineStreamOpts['security'], cwd: string, timeoutMs = (TOOL_GATE_TIMEOUT_S - 60) * 1000): HookCallback {
-  return async (input) => {
+ *  so it asks the profile and the `others` itself first: nobody is asked about a call that is refused anyway. No answer = no. */
+export function toolGateHook(gate: ToolGate, guard: EngineStreamOpts['security'], cwd: string, others: HookCallbackMatcher[] = [], timeoutMs = (TOOL_GATE_TIMEOUT_S - 60) * 1000): HookCallback {
+  return async (input, id, extra) => {
     if (input.hook_event_name !== 'PreToolUse') return {};
     const { tool_name, tool_input, cwd: at } = input as PreToolUseHookInput, args = (tool_input ?? {}) as Record<string, unknown>;
     if (guard && !guard.check(tool_name, args, at || cwd).allow) return {};
+    for (const { matcher, hooks } of others) if (!matcher || new RegExp(`^(?:${matcher})$`).test(tool_name)) for (const hook of hooks) {
+      const r = await hook(input, id, extra) as { hookSpecificOutput?: { permissionDecision?: string } };
+      if (r.hookSpecificOutput?.permissionDecision === 'deny') return {};
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<Awaited<ReturnType<ToolGate>>>((r) => { timer = setTimeout(() => r({ allow: false, message: 'Nobody answered in time, so this was not done.' }), timeoutMs); });
     const answer = await Promise.race([gate(tool_name, args), late]).catch((err): Awaited<ReturnType<ToolGate>> => {
@@ -405,7 +409,7 @@ export class ClaudeCodeEngine implements AgentEngine {
     // auto-approval never widens it.
     const available = eff ? builtinTools(eff.profile) : 'all';
     // Same gate that mounts the jobs server below — the hooks steer to job_start only where it exists.
-    const durableJobs = !!opts.sessionId && (available === 'all' || available.includes('Bash'));
+    const durableJobs = opts.backgroundJobs !== false && !!opts.sessionId && (available === 'all' || available.includes('Bash'));
     const allowedTools = available === 'all' ? withToolSearch : withToolSearch.filter((t) => available.includes(t));
     const maxTurns = directives.turns ?? config.maxTurns ?? 50;
 
@@ -434,9 +438,9 @@ export class ClaudeCodeEngine implements AgentEngine {
       // which never reach canUseTool.
       hooks: ((h) => ({ ...h, PreToolUse: [
         ...(guard ? [{ hooks: [guard.hook()] }] : []),
-        ...(opts.beforeTool ? [{ hooks: [toolGateHook(opts.beforeTool, guard, cwd)], timeout: TOOL_GATE_TIMEOUT_S }] : []),
+        ...(opts.beforeTool ? [{ hooks: [toolGateHook(opts.beforeTool, guard, cwd, h.PreToolUse)], timeout: TOOL_GATE_TIMEOUT_S }] : []),
         ...(h.PreToolUse ?? []),
-      ] }))(buildHooks({ exemptBashCommand: opts.foregroundBashCommand, durableJobs, headless: opts.headless })),
+      ] }))(buildHooks({ exemptBashCommand: opts.foregroundBashCommand, durableJobs, foregroundOnly: opts.backgroundJobs === false, headless: opts.headless })),
     };
 
     const userHandler = opts.onPermissionRequest;

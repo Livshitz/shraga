@@ -84,6 +84,19 @@ const denyNativeBackground: HookCallback = async (input) => {
   };
 };
 
+/** A turn that nothing may outlive (StreamChatOpts.backgroundJobs = false). */
+const denyAnyBackground: HookCallback = async (input) => {
+  if (input.hook_event_name !== 'PreToolUse') return {};
+  if (!(input as PreToolUseHookInput & { tool_input?: Record<string, unknown> }).tool_input?.run_in_background) return {};
+  return {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse' as const,
+      permissionDecision: 'deny' as const,
+      permissionDecisionReason: 'Nothing can run in the background here. Run it in the foreground, with a `timeout` of up to 600000 ms when it takes long.',
+    },
+  };
+};
+
 /**
  * Headless runs (scheduled / event-triggered) end when the turn ends and nothing wakes them for a
  * background subagent's completion. A run that spawns background agents and then "waits" for them
@@ -258,13 +271,13 @@ const capBash: HookCallback = async (input) => {
 /** Build the hooks map to pass into SDK query() options.
  *  `exemptBashCommand` is the one command the turn was explicitly told to run in the foreground
  *  (a `bash` schedule's command) — see forceBackgroundForScripts. */
-export function buildHooks(opts?: { exemptBashCommand?: string; offload?: OffloadSettings; durableJobs?: boolean; headless?: boolean }): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
+export function buildHooks(opts?: { exemptBashCommand?: string; offload?: OffloadSettings; durableJobs?: boolean; foregroundOnly?: boolean; headless?: boolean }): Partial<Record<HookEvent, HookCallbackMatcher[]>> {
   const offload = opts && 'offload' in opts ? opts.offload : getOffload();
   return {
     PreToolUse: [
       { matcher: 'Bash|Grep|Glob', hooks: [denyWholeDiskSearch] },
       ...(offload ? [{ matcher: 'Bash', hooks: [denyHeavyLocalMedia(offload)] }] : []),
-      { matcher: 'Bash', hooks: [forceBackgroundForScripts(opts?.exemptBashCommand, opts?.durableJobs), ...(opts?.durableJobs ? [denyNativeBackground] : [])] },
+      { matcher: 'Bash', hooks: opts?.foregroundOnly ? [denyAnyBackground] : [forceBackgroundForScripts(opts?.exemptBashCommand, opts?.durableJobs), ...(opts?.durableJobs ? [denyNativeBackground] : [])] },
       // Last Bash rewrite: a deny above wins anyway, and nothing after it rewrites `command`.
       ...(capShellPrefix() ? [{ matcher: 'Bash', hooks: [capBash] }] : []),
       ...(opts?.headless ? [{ matcher: 'Agent|Task', hooks: [foregroundSubagents] }] : []),

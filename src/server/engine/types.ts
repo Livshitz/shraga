@@ -26,6 +26,8 @@ export interface EngineStreamOpts {
   abortController?: AbortController;
   /** See StreamChatOpts.beforeTool. Only handed to an engine that says `asksBeforeTool`. */
   beforeTool?: ToolGate;
+  /** See StreamChatOpts.backgroundJobs. */
+  backgroundJobs?: boolean;
   onPermissionRequest?: PermissionHandler;
   onDestructiveApproval?: PermissionHandler;
   onUserQuestion?: QuestionHandler;

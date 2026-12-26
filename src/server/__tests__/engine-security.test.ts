@@ -135,7 +135,17 @@ describe('flag ON: the engine applies the effective profile', () => {
     const { options: m } = await spawnConfig({ sessionId: 'eng-gate2', security: guardFor(fromAuthUser({ uid: 'm', email: 'member@engine-sec.test' }), 'eng-gate2'), beforeTool: gate });
     await call(m.hooks.PreToolUse[1].hooks[0], 'Bash', { command: 'ls' });
     expect(asked).toEqual([]); // the profile refuses it, so nobody is asked
-    expect(await call(toolGateHook(() => new Promise(() => {}), undefined, '/', 10), 'Read')).toContain('Nobody answered');
+    expect(await call(toolGateHook(() => new Promise(() => {}), undefined, '/', [], 10), 'Read')).toContain('Nobody answered');
+    // A call that another rule refuses is not asked about; with backgroundJobs: false a long script runs in the foreground.
+    asked.length = 0;
+    const { options: j } = await spawnConfig({ sessionId: 'eng-gate3', security: guardFor(fromAuthUser({ uid: 'o', email: OWNER }), 'eng-gate3'), beforeTool: gate, backgroundJobs: false });
+    const script = { command: 'bun data/scripts/stats.ts' }, bash = j.hooks.PreToolUse.find((h: any) => h.matcher === 'Bash' && h.hooks.length === 1 && !h.timeout);
+    expect(await call(j.hooks.PreToolUse[1].hooks[0], 'Bash', { ...script, run_in_background: true })).toBeUndefined();
+    expect(asked).toEqual([]);
+    expect(await call(bash.hooks[0], 'Bash', { ...script, run_in_background: true })).toContain('in the foreground');
+    expect(await call(bash.hooks[0], 'Bash', script)).toBeUndefined();
+    await call(j.hooks.PreToolUse[1].hooks[0], 'Bash', script);
+    expect([asked, Object.keys(j.mcpServers), j.allowedTools.some((t: string) => t.includes('jobs'))]).toEqual([['Bash'], ['shraga-share'], false]);
     expect((await spawnConfig()).options.hooks.PreToolUse.every((h: any) => h.matcher)).toBe(true); // without it, nothing new
   });
 

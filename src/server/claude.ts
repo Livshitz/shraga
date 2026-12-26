@@ -207,6 +207,11 @@ export interface StreamChatOpts {
    *  neither read nor lowered, so it can go up again, and nothing else that ran in the conversation takes it away. */
   accessRank?: number;
   beforeTool?: ToolGate;
+  /** false = nothing of this turn outlives it, because what reports back later would reach nobody: no durable jobs, and long
+   *  scripts run in the foreground. */
+  backgroundJobs?: boolean;
+  /** Who asked, when the turn runs with someone else's access: for the audit only. */
+  onBehalfOf?: Principal;
   onPermissionRequest?: PermissionHandler;
   onDestructiveApproval?: PermissionHandler;
   onUserQuestion?: QuestionHandler;
@@ -251,7 +256,7 @@ export async function* streamChat(opts: StreamChatOpts): AsyncGenerator<WsEvent>
       if (!eff.profile.outbound) refusal = `This conversation runs as role "${eff.role}", which is not permitted to run the agent.`;
       enforced = { enforced: true, effectiveRole: eff.role, effectiveProfile: eff.profileName, floor: accessRank ?? (sessionId ? getSessionFloor(sessionId) : undefined) };
     }
-    sec.record({ type: 'turn.start', principal: principal.id, role, sessionId, meta: { kind: principal.kind, lane: principal.attrs.lane, source: opts.context?.source, profile: d.profile, rank: d.rank, wouldDeny: d.wouldDeny, ...enforced } });
+    sec.record({ type: 'turn.start', principal: principal.id, role, sessionId, meta: { kind: principal.kind, lane: principal.attrs.lane, source: opts.context?.source, profile: d.profile, rank: d.rank, wouldDeny: d.wouldDeny, ...(opts.onBehalfOf ? { askedBy: opts.onBehalfOf.id } : {}), ...enforced } });
   } catch (e: any) {
     console.error('[security] turn.start audit failed:', e.message);
     if (enforce) refusal = 'The security check for this turn failed, so it was not run.';
@@ -529,6 +534,7 @@ async function* runTurn(opts: StreamChatOpts, guard?: TurnGuard): AsyncGenerator
     mcpServers: opts.mcpServers,
     abortController: opts.abortController,
     ...(opts.beforeTool ? { beforeTool: opts.beforeTool } : {}),
+    ...(opts.backgroundJobs === false ? { backgroundJobs: false } : {}),
     onPermissionRequest: opts.onPermissionRequest,
     onDestructiveApproval: opts.onDestructiveApproval,
     onUserQuestion: opts.onUserQuestion,
