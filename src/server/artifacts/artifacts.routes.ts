@@ -37,14 +37,34 @@ artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: 
   void next;
 });
 
+/** A confined page has everything in its one file. The sandbox alone would leave it the network, and with that a way to send out
+ *  what it says and who looks at it. No policy that browsers know covers WebRTC: that stays open to a page made to use it, which
+ *  is one more reason why nothing about the viewer is in it. */
+const CONFINED = ['sandbox allow-scripts', "default-src 'none'", "script-src 'unsafe-inline'", "style-src 'unsafe-inline'", 'img-src data: blob:', 'font-src data: blob:', 'media-src data: blob:',
+  "form-action 'none'", "base-uri 'none'"].join('; ');
+const escaped = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+function serveConfined(req: Request, res: Response, html: string) {
+  const host = req.get('host') ?? '';
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-DNS-Prefetch-Control', 'off'); // looking up a name would be a way out too
+  if (req.get('sec-fetch-dest') !== 'document' || !/^[\w.-]+(:\d+)?$/.test(host)) return void res.setHeader('Content-Security-Policy', CONFINED).type('html').send(html);
+  // Alone in a tab. No policy of a page covers where it goes next, only that of the page around it: so it gets one, whose frame
+  // opens nothing but artifact pages of this server.
+  res.setHeader('Content-Security-Policy', `default-src 'none'; style-src 'unsafe-inline'; frame-src ${host}/api/artifacts/; base-uri 'none'`);
+  res.type('html').send(`<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escaped(parseMeta(html)?.title ?? 'Untitled')}</title>
+<style>html, body { margin: 0; height: 100%; } iframe { display: block; width: 100%; height: 100%; border: 0; }</style></head>
+<body><iframe sandbox="allow-scripts" src="${escaped(req.originalUrl)}"></iframe></body></html>`);
+}
+
 function servePage(req: Request, res: Response, html: string, access: ReturnType<typeof accessOf>, viewer: ReturnType<typeof viewerFor>, signInUrl: string) {
+  if (access.confined) return serveConfined(req, res, html);
   const { sid, id } = req.params as { sid: string; id: string };
   // Opt-in only ("sandbox": true in the artifact line): a sandboxed page gets an opaque origin, which
   // breaks pages that need the real origin — Google sign-in, localStorage (the App Funnel dashboard broke
   // when this was the default, 0.1.177). The data API works either way (pass-based, CORS-open).
-  // A confined page gets scripts only: with popups or downloads it could still act outside its frame.
-  if (access.confined) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
-  else if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
+  if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
   res.setHeader('Cache-Control', 'no-store'); // the page carries a per-viewer pass
   res.type('html').send(injectBridge(html, {
     api: `/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}/page`,

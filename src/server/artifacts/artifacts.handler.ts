@@ -87,7 +87,7 @@ function handleWrite(sessionId: string, input: unknown, { confined }: RegisterOp
   }
 
   const artifact = createArtifact(sessionId, { title, html: inp.content, dimensions, filePath: inp.file_path, confined });
-  return emitEvent(sessionId, artifact);
+  return artifact && emitEvent(sessionId, artifact);
 }
 
 function handleEdit(sessionId: string, input: unknown, { confined }: RegisterOptions): object | null {
@@ -111,7 +111,7 @@ function handleEdit(sessionId: string, input: unknown, { confined }: RegisterOpt
         filePath: inp.file_path,
         confined,
       });
-      return emitEvent(sessionId, artifact);
+      return artifact && emitEvent(sessionId, artifact);
     } catch { return null; }
   }
 

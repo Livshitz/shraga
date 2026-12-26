@@ -44,7 +44,11 @@ const seen = async (sid: string, id: string) => {
   const anon = await fetch(`${url}/page/submit`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-page-pass': issuePass(sid, id, { kind: 'anon', who: 'anon:1' }) }, body: '{"value":1}' });
   return { stranger: stranger.status, viewer: viewer.status, policy: viewer.headers.get('content-security-policy'), notify: notify.status, anon: anon.status, body: await viewer.text() };
 };
-const LOCKED = { stranger: 302, viewer: 200, policy: 'sandbox allow-scripts', notify: 403, anon: 403 };
+const LOCKED = { stranger: 302, viewer: 200, policy: expect.stringMatching(/^sandbox allow-scripts; default-src 'none';/), notify: 403, anon: 403 };
+const page = async (sid: string, id: string, headers: Record<string, string> = {}) => {
+  const res = await fetch(`${base}/api/artifacts/${sid}/${id}`, { redirect: 'manual', headers: { cookie: await cookie(), ...headers } });
+  return { status: res.status, policy: res.headers.get('content-security-policy'), body: await res.text() };
+};
 
 describe('a confined page', () => {
   test('is sandboxed, for signed-in viewers only, and cannot wake the agent; the same page without it gets all it asks for', async () => {
@@ -66,10 +70,73 @@ describe('a confined page', () => {
     expect(listArtifacts(sid)).toHaveLength(1);
   });
 
-  test('an index that cannot be read is taken as confined; a page nobody confined is served as before', () => {
+  test('stays confined when the index is lost, damaged, or damaged and written anew; pages that are listed are as before', async () => {
+    for (const harm of ['lost', 'damaged', 'written anew']) {
+      const { sid, id, file } = setup(true), free = setup(false), index = dataPath(`sessions/${sid}/artifacts/_index.json`);
+      if (harm === 'lost') rmSync(index); else writeFileSync(index, '{"artifacts": [');
+      if (harm === 'written anew') handleArtifactToolUse(sid, 'Write', { file_path: `${file}.other.html`, content: '<!-- artifact: {"title": "Other"} --><p>other</p>' });
+      expect([harm, await seen(sid, id)]).toMatchObject([harm, LOCKED]);
+      expect([isConfined(free.sid, free.id), (await page(free.sid, free.id)).policy]).toEqual([false, null]);
+      if (harm === 'written anew') expect(listArtifacts(sid).map((a) => [a.title, isConfined(sid, a.id)])).toEqual([['Other', false]]);
+    }
+  });
+
+  test('has no other address, on any route', async () => {
+    const { sid, id } = setup(true), headers = { cookie: await cookie() };
+    const pass = (s: string, i: string) => issuePass(decodeURIComponent(s), decodeURIComponent(i), { kind: 'user', who: USER.email, ...USER });
+    const odd: [string, string][] = [
+      ...['.%2F', '.%2F.%2F', '%2F', 'x%2F..%2F', '..%2Fartifacts%2F', '.%5C', '..%5Cartifacts%5C', '.%252F', 'x%252F..%252F', '%2E%2F', '%20', '%00', '%0A', '%EF%BB%BF'].map((p): [string, string] => [sid, p + id]),
+      ...['.', '%20', '%2F', '%2F.', '%00', '%00.html', '.html', '%2520', '..', '%E2%80%8B'].map((s): [string, string] => [sid, id + s]),
+      ...['.%2F', 'x%2F..%2F', '..%2Fsessions%2F', '.%5C', '.%252F', '%20', '%00'].map((p): [string, string] => [p + sid, id]),
+      ...['.', '%20', '%2F', '%2F.', '%00', '%5C'].map((s): [string, string] => [sid + s, id]),
+      ['other', `..%2F..%2F${sid}%2Fartifacts%2F${id}`], [`${sid}%2Fartifacts%2F..`, id], [sid, '..%2F..'], ['..%2F..', 'x'],
+    ];
+    const open: string[] = [];
+    for (const [s, i] of odd) {
+      const url = `${base}/api/artifacts/${s}/${i}`;
+      const get = await fetch(url, { headers, redirect: 'manual' }), head = await fetch(url, { method: 'HEAD', headers, redirect: 'manual' });
+      if (get.status !== 404 || head.status !== 404) open.push(`${s}/${i} → ${get.status}/${head.status}, policy ${get.headers.get('content-security-policy')}`);
+      for (const [method, end] of [['GET', '/page'], ['PUT', '/page/shared/k'], ['POST', '/page/submit'], ['POST', '/page/notify'], ['GET', '/meta'], ['GET', '/data'], ['PUT', '/data/k']] as const) {
+        const res = await fetch(url + end, { method, headers: { ...headers, 'content-type': 'application/json', 'x-page-pass': pass(s, i) }, ...(method !== 'GET' && { body: '{"value":1,"message":"x"}' }) });
+        if (res.status < 400) open.push(`${method} ${s}/${i}${end} → ${res.status}`);
+      }
+    }
+    // Where the disk does not tell capitals apart, these open the page, but never without its limits.
+    for (const [s, i] of [[sid, id.toUpperCase()], [sid.toUpperCase(), id], [sid.toUpperCase(), id.toUpperCase()]] as const) {
+      const got = await page(s, i);
+      if (got.status !== 404 && !got.policy?.startsWith('sandbox allow-scripts; ')) open.push(`${s}/${i} → ${got.status}, policy ${got.policy}`);
+    }
+    expect(open).toEqual([]);
+  });
+
+  test('is given no network and nothing about its viewer; alone in a tab it sits in a frame that opens only such pages', async () => {
     const { sid, id } = setup(true), free = setup(false);
-    expect([isConfined(sid, id), isConfined(free.sid, free.id), isConfined('no-such-conversation', id)]).toEqual([true, false, false]);
-    writeFileSync(dataPath(`sessions/${sid}/artifacts/_index.json`), '{"artifacts": [');
-    expect(isConfined(sid, id)).toBe(true);
+    const inFrame = await page(sid, id, { 'sec-fetch-dest': 'iframe' }), alone = await page(sid, id, { 'sec-fetch-dest': 'document' });
+    for (const rule of ["default-src 'none'", "form-action 'none'", "base-uri 'none'"]) expect(inFrame.policy).toContain(rule);
+    expect(inFrame.policy).not.toMatch(/https?:|\*|'self'|allow-(?!scripts)/);
+    expect(inFrame.body).toBe(`${WANTS}<p>one</p>`); // no pass, no address, no `shraga`
+    expect(alone.body).toContain(`<iframe sandbox="allow-scripts" src="/api/artifacts/${sid}/${id}">`);
+    expect(alone.body).not.toMatch(/<p>one|u1@team|<script/);
+    expect(alone.policy).toBe(`default-src 'none'; style-src 'unsafe-inline'; frame-src ${base.slice(7)}/api/artifacts/; base-uri 'none'`);
+    for (const dest of ['document', 'iframe']) expect((await page(free.sid, free.id, { 'sec-fetch-dest': dest })).body).toMatch(/data-shraga-bridge[^]*u1@team\.test[^]*<p>one/);
+  });
+});
+
+describe('the ids of a page', () => {
+  test('every kind of conversation that is in use opens as before', async () => {
+    const uuid = crypto.randomUUID();
+    for (const sid of [uuid, `api-${uuid}`, `sched-${uuid}-1789509088823`, 'sched-builtin-daily-kickoff-1789509088823', 'gmail-19af00c2d3e4-mu37ih23', 'whatsapp-1x2y3z-2', 'lane-daily-20261225-1100-ab12', 'my.agent_1', 'team:thread 1', 'שיחה-1']) {
+      handleArtifactToolUse(sid, 'Write', { file_path: path.join(dir, 'kind.html'), content: `${WANTS}<p>kind</p>` });
+      const got = await page(encodeURIComponent(sid), listArtifacts(sid)[0]!.id);
+      expect([sid, got.status, got.policy, got.body.includes('<p>kind</p>')]).toEqual([sid, 200, null, true]);
+      rmSync(dataPath('sessions', sid), { recursive: true, force: true });
+    }
+  });
+
+  test('a conversation whose id cannot be a folder keeps no page', () => {
+    for (const sid of ['../up', '.hidden', 'a/b', 'a\\b', 'end.', '']) {
+      expect(handleArtifactToolUse(sid, 'Write', { file_path: '/x.html', content: `${WANTS}x` })).toBeNull();
+      expect([listArtifacts(sid), isConfined(sid, 'art_1_a')]).toEqual([[], true]);
+    }
   });
 });

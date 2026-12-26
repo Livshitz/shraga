@@ -9,8 +9,9 @@ export interface Artifact {
   /** Original file path the agent wrote to (for Edit detection) */
   filePath?: string;
   /** Set by the host that registered it, for pages it does not trust: always sandboxed with scripts and nothing else (no
-   *  popups, no way out of its frame), signed-in viewers only, and it can never wake the agent. Whatever the page's own artifact
-   *  line says. Kept here and not in the page, so no edit or rewrite of the page takes it away; nothing ever unsets it. */
+   *  popups, no way out of its frame), without any network, for signed-in viewers only, and not told who they are: no `shraga`
+   *  object, so no saved data and no waking the agent. Whatever the page's own artifact line says.
+   *  Kept here and not in the page, so no edit or rewrite of the page takes it away; nothing ever unsets it. */
   confined?: true;
 }
 
