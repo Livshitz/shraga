@@ -26,7 +26,7 @@ mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   },
 }));
 
-const { ClaudeCodeEngine } = await import('../engine/claude-code.ts');
+const { ClaudeCodeEngine, toolGateHook } = await import('../engine/claude-code.ts');
 
 const SCRUB = ['SECURITY_ENFORCE', 'AGENT_SHELL_TIMEOUT_MS', 'AGENT_SHELL_MAX_TIMEOUT_MS', 'BASH_DEFAULT_TIMEOUT_MS', 'BASH_MAX_TIMEOUT_MS', 'ENABLE_CLAUDEAI_MCP_SERVERS'];
 const saved: Record<string, string | undefined> = {};
@@ -122,6 +122,22 @@ describe('flag ON: the engine applies the effective profile', () => {
     const r = await o.hooks.PreToolUse[0].hooks[0]({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input, tool_use_id: 't' }, 't', { signal: new AbortController().signal });
     return r.hookSpecificOutput?.permissionDecision ?? 'pass';
   };
+
+  test('beforeTool: asked for every call the profile allows, auto-approved ones too; a no, an error or silence denies', async () => {
+    const asked: string[] = [];
+    const gate = async (tool: string) => { asked.push(tool); if (tool === 'Write') throw new Error('x'); return tool === 'Bash' ? { allow: false as const, message: 'stopped' } : { allow: true as const }; };
+    const { options: o } = await spawnConfig({ sessionId: 'eng-gate', security: guardFor(fromAuthUser({ uid: 'o', email: OWNER }), 'eng-gate'), beforeTool: gate });
+    const [, mine] = o.hooks.PreToolUse;
+    expect([mine.matcher, mine.timeout > 600]).toEqual([undefined, true]);
+    const call = async (hook: any, tool: string, input = {}) => (await hook({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: input }, 't', {})).hookSpecificOutput?.permissionDecisionReason;
+    expect([await call(mine.hooks[0], 'Read'), await call(mine.hooks[0], 'Bash', { command: 'ls' }), await call(mine.hooks[0], 'Write', { file_path: 'x' })]).toEqual([undefined, 'stopped', expect.stringContaining('failed')]);
+    asked.length = 0;
+    const { options: m } = await spawnConfig({ sessionId: 'eng-gate2', security: guardFor(fromAuthUser({ uid: 'm', email: 'member@engine-sec.test' }), 'eng-gate2'), beforeTool: gate });
+    await call(m.hooks.PreToolUse[1].hooks[0], 'Bash', { command: 'ls' });
+    expect(asked).toEqual([]); // the profile refuses it, so nobody is asked
+    expect(await call(toolGateHook(() => new Promise(() => {}), undefined, '/', 10), 'Read')).toContain('Nobody answered');
+    expect((await spawnConfig()).options.hooks.PreToolUse.every((h: any) => h.matcher)).toBe(true); // without it, nothing new
+  });
 
   test('owner (full): all tools + MCPs, env = everything minus server secrets, scoped internal token, gate hook first', async () => {
     const { options: o, mcpFile } = await run(fromAuthUser({ uid: 'o', email: OWNER }), 'eng-on-owner');

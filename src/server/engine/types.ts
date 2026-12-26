@@ -1,5 +1,5 @@
 import type { McpConfig } from '../mcp.ts';
-import type { WsEvent, AttachmentMeta, PermissionHandler, QuestionHandler } from '../claude.ts';
+import type { WsEvent, AttachmentMeta, PermissionHandler, QuestionHandler, ToolGate } from '../claude.ts';
 import type { ConvMessage } from '../sessions.ts';
 import type { Directives } from '../directives.ts';
 import type { AgentSettings } from '../shraga-config.ts';
@@ -24,6 +24,8 @@ export interface EngineStreamOpts {
   userName?: string;
   mcpServers?: McpConfig;
   abortController?: AbortController;
+  /** See StreamChatOpts.beforeTool. Only handed to an engine that says `asksBeforeTool`. */
+  beforeTool?: ToolGate;
   onPermissionRequest?: PermissionHandler;
   onDestructiveApproval?: PermissionHandler;
   onUserQuestion?: QuestionHandler;
@@ -51,6 +53,8 @@ export interface AgentEngine {
   /** True if the engine applies `EngineStreamOpts.security` (profile tools/MCP/env + per-call gate). Under
    *  SECURITY_ENFORCE an engine without it may only run turns whose effective profile is unrestricted. */
   readonly enforcesProfile?: boolean;
+  /** True if the engine awaits `EngineStreamOpts.beforeTool` before every tool call. */
+  readonly asksBeforeTool?: boolean;
   stream(opts: EngineStreamOpts): AsyncGenerator<WsEvent>;
   /** Return model options for the UI picker (only called when engine is available) */
   getModels(): EngineModel[];

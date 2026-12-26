@@ -49,6 +49,29 @@ async function turn(principal: Principal, sessionId: string, engine: string) {
 }
 
 describe('streamChat with SECURITY_ENFORCE', () => {
+  test('accessRank: the host sets the access of each turn, up and down, whatever else ran in the conversation; its floor is left alone', async () => {
+    const rt = init();
+    process.env.SECURITY_ENFORCE = 'true';
+    const sid = `se-${crypto.randomUUID()}`, owner = fromAuthUser({ uid: 'o', email: OWNER });
+    const at = async (principal: Principal, accessRank?: number) => {
+      const got: any[] = [];
+      for await (const ev of streamChat({ principal, prompt: '[engine:enf-probe-enforcing] hello', sessionId: sid, uid: 'u', accessRank })) got.push(ev);
+      return got.at(-1).type === 'error' ? 'refused' : seen.at(-1)!.guard!.current().role;
+    };
+    expect(await at(fromSlack('UGUEST'))).toBe('guest'); // taints the conversation
+    expect([await at(owner), await at(owner, 100), await at(owner, 50), await at(fromSlack('UGUEST'), 100), await at(owner, 100)]).toEqual(['guest', 'owner', 'member', 'guest', 'owner']);
+    expect(getSessionFloor(sid)).toBe(20);
+    expect(await at(fromSlack('USTRANGER'), 100)).toBe('refused'); // a rank never gives more than the principal has
+    expect(rt.audit.query({ limit: 20, type: 'turn.start' }).items.filter(r => r.sessionId === sid).map(r => (r.meta as any).floor)).toContain(100);
+  });
+
+  test('beforeTool only runs on an engine that asks before every tool', async () => {
+    const got: any[] = [];
+    for await (const ev of streamChat({ principal: fromAuthUser({ uid: 'o', email: OWNER }), prompt: '[engine:enf-probe-enforcing] hello', sessionId: `se-${crypto.randomUUID()}`, uid: 'u', beforeTool: async () => ({ allow: true }) })) got.push(ev);
+    expect(got.filter(e => e.type !== 'directives')).toEqual([{ type: 'error', message: expect.stringContaining('cannot ask before it uses a tool') }]);
+    expect(seen).toHaveLength(0);
+  });
+
   test('flag on without a runtime fails closed', async () => {
     process.env.SECURITY_ENFORCE = 'true';
     const evs = await turn(fromAuthUser({ uid: 'o', email: OWNER }), `se-${crypto.randomUUID()}`, 'enf-probe-enforcing');

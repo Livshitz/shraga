@@ -1,4 +1,4 @@
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query, type HookCallback, type PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,7 +19,7 @@ import {
 import { DEFAULT_MODEL } from '../directives.ts';
 import { claudeCodeModels } from '../../shared/models';
 import { resolveModelSwitch, MODEL_ALIASES } from '../model-aliases.ts';
-import type { WsEvent, AskQuestion, QuestionAnswers, QuestionHandler } from '../claude.ts';
+import type { WsEvent, ToolGate, AskQuestion, QuestionAnswers, QuestionHandler } from '../claude.ts';
 import type { AgentEngine, EngineStreamOpts, EngineModel } from './types.ts';
 import { getPromptSuffix } from '../prompt-suffix.ts';
 import { APP_ROOT } from '../paths.ts';
@@ -249,9 +249,30 @@ async function* buildLegacyImagePrompt(text: string, images: string[], sessionId
   yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: sessionId };
 }
 
+/** The CLI goes on without a hook that takes longer than this, so the gate itself answers earlier. */
+const TOOL_GATE_TIMEOUT_S = 3600;
+
+/** `beforeTool` as a hook: unlike canUseTool it runs for auto-approved tools too. All hooks of a call run at the same time,
+ *  so it asks the profile itself first: nobody is asked about a call that is refused anyway. No answer = no. */
+export function toolGateHook(gate: ToolGate, guard: EngineStreamOpts['security'], cwd: string, timeoutMs = (TOOL_GATE_TIMEOUT_S - 60) * 1000): HookCallback {
+  return async (input) => {
+    if (input.hook_event_name !== 'PreToolUse') return {};
+    const { tool_name, tool_input, cwd: at } = input as PreToolUseHookInput, args = (tool_input ?? {}) as Record<string, unknown>;
+    if (guard && !guard.check(tool_name, args, at || cwd).allow) return {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<Awaited<ReturnType<ToolGate>>>((r) => { timer = setTimeout(() => r({ allow: false, message: 'Nobody answered in time, so this was not done.' }), timeoutMs); });
+    const answer = await Promise.race([gate(tool_name, args), late]).catch((err): Awaited<ReturnType<ToolGate>> => {
+      console.error(`[claude] beforeTool failed, ${tool_name} denied:`, (err as Error)?.message);
+      return { allow: false, message: 'The check before this tool failed, so it was not run.' };
+    }).finally(() => clearTimeout(timer));
+    return answer.allow ? {} : { hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision: 'deny' as const, permissionDecisionReason: answer.message } };
+  };
+}
+
 export class ClaudeCodeEngine implements AgentEngine {
   readonly name = 'claude-code';
   readonly enforcesProfile = true;
+  readonly asksBeforeTool = true;
 
   getModels(): EngineModel[] {
     return claudeCodeModels();
@@ -411,7 +432,11 @@ export class ClaudeCodeEngine implements AgentEngine {
       agents: loadAgents(),
       // Enforced: the profile gate runs FIRST on every tool call — hooks fire even for auto-approved `allowedTools`,
       // which never reach canUseTool.
-      hooks: ((h) => (guard ? { ...h, PreToolUse: [{ hooks: [guard.hook()] }, ...(h.PreToolUse ?? [])] } : h))(buildHooks({ exemptBashCommand: opts.foregroundBashCommand, durableJobs, headless: opts.headless })),
+      hooks: ((h) => ({ ...h, PreToolUse: [
+        ...(guard ? [{ hooks: [guard.hook()] }] : []),
+        ...(opts.beforeTool ? [{ hooks: [toolGateHook(opts.beforeTool, guard, cwd)], timeout: TOOL_GATE_TIMEOUT_S }] : []),
+        ...(h.PreToolUse ?? []),
+      ] }))(buildHooks({ exemptBashCommand: opts.foregroundBashCommand, durableJobs, headless: opts.headless })),
     };
 
     const userHandler = opts.onPermissionRequest;

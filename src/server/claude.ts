@@ -85,6 +85,10 @@ export type WsEvent =
 const COMPACT_THRESHOLD = 30;
 const RECENT_KEEP = 10;
 
+/** Asked before EVERY tool call, auto-approved ones and those of subagents included, once the security profile allows it.
+ *  May take minutes (a person decides). `allow: false` = the tool does not run and the model reads `message`. */
+export type ToolGate = (tool: string, input: Record<string, unknown>) => Promise<{ allow: true } | { allow: false; message: string }>;
+
 export type PermissionHandler = (id: string, tool: string, input: Record<string, unknown>) => Promise<{ allow: boolean }>;
 
 /** A single question the agent posed via the built-in AskUserQuestion tool. */
@@ -198,6 +202,11 @@ export interface StreamChatOpts {
   userName?: string;
   mcpServers?: McpConfig;
   abortController?: AbortController;
+  /** SECURITY_ENFORCE: the host decides this turn's access and has accepted what the conversation holds from before (a room
+   *  whose access follows who is in it). The turn gets the principal's role, held to this rank; the conversation's floor is
+   *  neither read nor lowered, so it can go up again, and nothing else that ran in the conversation takes it away. */
+  accessRank?: number;
+  beforeTool?: ToolGate;
   onPermissionRequest?: PermissionHandler;
   onDestructiveApproval?: PermissionHandler;
   onUserQuestion?: QuestionHandler;
@@ -226,7 +235,7 @@ export async function* streamChat(opts: StreamChatOpts): AsyncGenerator<WsEvent>
     yield { type: 'error', message: 'Security enforcement is on but not initialized, so this turn was not run.' };
     return;
   }
-  const { principal, sessionId } = opts;
+  const { principal, sessionId, accessRank } = opts;
   let role: string | undefined;
   let guard: TurnGuard | undefined;
   let refusal: string | undefined;
@@ -236,11 +245,11 @@ export async function* streamChat(opts: StreamChatOpts): AsyncGenerator<WsEvent>
     let enforced: Record<string, unknown> = {};
     if (enforce) {
       // A broken policy fails closed at resolve time already; it must not ALSO permanently taint every session it touches.
-      if (sessionId && sec.policy.valid) lowerSessionFloor(sessionId, d.rank);
-      guard = new TurnGuard({ runtime: sec, principal, sessionId, role: d.role, rank: d.rank, floorOf: getSessionFloor });
+      if (sessionId && sec.policy.valid && accessRank === undefined) lowerSessionFloor(sessionId, d.rank);
+      guard = new TurnGuard({ runtime: sec, principal, sessionId, role: d.role, rank: d.rank, floorOf: accessRank === undefined ? getSessionFloor : () => accessRank });
       const eff = guard.current();
       if (!eff.profile.outbound) refusal = `This conversation runs as role "${eff.role}", which is not permitted to run the agent.`;
-      enforced = { enforced: true, effectiveRole: eff.role, effectiveProfile: eff.profileName, floor: sessionId ? getSessionFloor(sessionId) : undefined };
+      enforced = { enforced: true, effectiveRole: eff.role, effectiveProfile: eff.profileName, floor: accessRank ?? (sessionId ? getSessionFloor(sessionId) : undefined) };
     }
     sec.record({ type: 'turn.start', principal: principal.id, role, sessionId, meta: { kind: principal.kind, lane: principal.attrs.lane, source: opts.context?.source, profile: d.profile, rank: d.rank, wouldDeny: d.wouldDeny, ...enforced } });
   } catch (e: any) {
@@ -492,6 +501,12 @@ async function* runTurn(opts: StreamChatOpts, guard?: TurnGuard): AsyncGenerator
       return;
     }
   }
+  if (opts.beforeTool && !engine.asksBeforeTool) {
+    const message = `Engine "${engine.name}" cannot ask before it uses a tool, so this turn was not run.`;
+    console.error(`[stream] ${message} (user=${opts.uid} session=${sessionId})`);
+    yield { type: 'error', message };
+    return;
+  }
   console.log(`[stream] engine=${engine.name} user=${opts.uid} session=${sessionId}`);
   // Another engine's turn never reaches the claude-code transcript, so a stored SDK-resume mapping is
   // stale from here on — mark it; the claude-code engine then falls back to a fresh query (engine-switch).
@@ -513,6 +528,7 @@ async function* runTurn(opts: StreamChatOpts, guard?: TurnGuard): AsyncGenerator
     userName: opts.userName,
     mcpServers: opts.mcpServers,
     abortController: opts.abortController,
+    ...(opts.beforeTool ? { beforeTool: opts.beforeTool } : {}),
     onPermissionRequest: opts.onPermissionRequest,
     onDestructiveApproval: opts.onDestructiveApproval,
     onUserQuestion: opts.onUserQuestion,
