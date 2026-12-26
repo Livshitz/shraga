@@ -26,6 +26,12 @@ export function parseMeta(html: string): ArtifactMeta | null {
   catch (err) { console.error(PREFIX, 'failed to parse artifact meta:', err); return null; }
 }
 
+/** What the host decides about the pages it registers. */
+export interface RegisterOptions {
+  /** See Artifact.confined. A page that was confined once stays so, also when a later turn registers it without this. */
+  confined?: boolean;
+}
+
 function emitEvent(sessionId: string, a: { id: string; title: string; dimensions: [number, number]; version: number }) {
   return { type: 'artifact', id: a.id, sessionId, title: a.title, dimensions: a.dimensions, version: a.version };
 }
@@ -35,9 +41,9 @@ function emitEvent(sessionId: string, a: { id: string; title: string; dimensions
  * - Write: full content available in input, parsed directly
  * - Edit: file already modified on disk by SDK; re-read to detect artifact + refresh
  */
-export function handleArtifactToolUse(sessionId: string, tool: string, input: unknown): object | null {
-  if (tool === 'Write') return handleWrite(sessionId, input);
-  if (tool === 'Edit') return handleEdit(sessionId, input);
+export function handleArtifactToolUse(sessionId: string, tool: string, input: unknown, options: RegisterOptions = {}): object | null {
+  if (tool === 'Write') return handleWrite(sessionId, input, options);
+  if (tool === 'Edit') return handleEdit(sessionId, input, options);
   return null;
 }
 
@@ -47,9 +53,9 @@ export function handleArtifactToolUse(sessionId: string, tool: string, input: un
  * changes the file when the tool RUNS, so it is handled on its tool_result: re-reading the file at
  * input time served the page one edit behind.
  */
-export function createArtifactTap(sessionId: string, emit: (ev: object) => void): (ev: any) => void {
+export function createArtifactTap(sessionId: string, emit: (ev: object) => void, options: RegisterOptions = {}): (ev: any) => void {
   const calls = new Map<string, { tool: string; input: unknown }>();
-  const run = (tool: string, input: unknown) => { const out = handleArtifactToolUse(sessionId, tool, input); if (out) emit(out); };
+  const run = (tool: string, input: unknown) => { const out = handleArtifactToolUse(sessionId, tool, input, options); if (out) emit(out); };
   return (ev: any) => {
     if (ev?.type === 'tool_use' || ev?.type === 'tool_use_input') {
       const tool = ev.type === 'tool_use' ? ev.tool : calls.get(ev.toolUseId)?.tool;
@@ -63,7 +69,7 @@ export function createArtifactTap(sessionId: string, emit: (ev: object) => void)
   };
 }
 
-function handleWrite(sessionId: string, input: unknown): object | null {
+function handleWrite(sessionId: string, input: unknown, { confined }: RegisterOptions): object | null {
   const inp = input as { file_path?: string; content?: string };
   if (!inp.file_path || !inp.content) return null;
 
@@ -76,15 +82,15 @@ function handleWrite(sessionId: string, input: unknown): object | null {
   // Same artifact when the meta names its id, or the same file is rewritten — never a duplicate.
   const targetId = meta.id ?? findByFilePath(sessionId, inp.file_path)?.id;
   if (targetId) {
-    const updated = updateArtifact(sessionId, targetId, { html: inp.content, title, dimensions });
+    const updated = updateArtifact(sessionId, targetId, { html: inp.content, title, dimensions, confined });
     if (updated) return emitEvent(sessionId, updated);
   }
 
-  const artifact = createArtifact(sessionId, { title, html: inp.content, dimensions, filePath: inp.file_path });
+  const artifact = createArtifact(sessionId, { title, html: inp.content, dimensions, filePath: inp.file_path, confined });
   return emitEvent(sessionId, artifact);
 }
 
-function handleEdit(sessionId: string, input: unknown): object | null {
+function handleEdit(sessionId: string, input: unknown, { confined }: RegisterOptions): object | null {
   const inp = input as { file_path?: string };
   if (!inp.file_path) return null;
 
@@ -103,6 +109,7 @@ function handleEdit(sessionId: string, input: unknown): object | null {
         html,
         dimensions: meta.dimensions || [1080, 1080],
         filePath: inp.file_path,
+        confined,
       });
       return emitEvent(sessionId, artifact);
     } catch { return null; }
@@ -117,6 +124,7 @@ function handleEdit(sessionId: string, input: unknown): object | null {
       html,
       title: meta?.title || existing.title,
       dimensions: meta?.dimensions || existing.dimensions,
+      confined,
     });
     if (updated) return emitEvent(sessionId, updated);
   } catch (err) {

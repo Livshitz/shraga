@@ -1,7 +1,7 @@
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { requireAuth } from '../auth.ts';
 import { getSession, isSessionVisibleTo } from '../sessions.ts';
-import { getArtifact, getArtifactHtml, listArtifacts } from './artifacts.service.ts';
+import { getArtifact, getArtifactHtml, isConfined, listArtifacts } from './artifacts.service.ts';
 import { artifactStore } from './artifact-store.ts';
 import { injectBridge } from './artifact-bridge.ts';
 import { notifyFromArtifact } from './artifact-notify.ts';
@@ -22,7 +22,7 @@ artifactsRouter.get('/api/artifacts/:sid/:id', (req: Request<{ sid: string; id: 
   const { sid, id } = req.params;
   const html = getArtifactHtml(sid, id);
   if (!html) return res.sendStatus(404);
-  const access = accessOf(html);
+  const access = accessOf(html, isConfined(sid, id));
   const viewer = viewerFor(req, res, access);
   const proto = (req.get('x-forwarded-proto') || req.protocol).split(',')[0];
   const signInUrl = `${proto}://${req.get('host')}/?return=${encodeURIComponent(`/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}`)}`;
@@ -42,7 +42,9 @@ function servePage(req: Request, res: Response, html: string, access: ReturnType
   // Opt-in only ("sandbox": true in the artifact line): a sandboxed page gets an opaque origin, which
   // breaks pages that need the real origin — Google sign-in, localStorage (the App Funnel dashboard broke
   // when this was the default, 0.1.177). The data API works either way (pass-based, CORS-open).
-  if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
+  // A confined page gets scripts only: with popups or downloads it could still act outside its frame.
+  if (access.confined) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+  else if (parseMeta(html)?.sandbox === true) res.setHeader('Content-Security-Policy', 'sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads');
   res.setHeader('Cache-Control', 'no-store'); // the page carries a per-viewer pass
   res.type('html').send(injectBridge(html, {
     api: `/api/artifacts/${encodeURIComponent(sid)}/${encodeURIComponent(id)}/page`,
@@ -86,7 +88,7 @@ function page(req: PageReq, res: Response): PageCtx | null {
   const pass = verifyPass(req.get('x-page-pass'), sid, id);
   const html = pass && getArtifactHtml(sid, id);
   if (!pass || !html) { res.status(401).json({ error: 'missing or expired page pass — reload the page' }); return null; }
-  return { pass, r: rights(pass, accessOf(html)) };
+  return { pass, r: rights(pass, accessOf(html, isConfined(sid, id))) };
 }
 
 // Anonymous writes: a small per-visitor budget (a public page must not be a free write endpoint).
@@ -137,7 +139,7 @@ artifactsRouter.post('/api/artifacts/:sid/:id/page/submit', cors, (req: PageReq,
 
 artifactsRouter.post('/api/artifacts/:sid/:id/page/notify', cors, (req: PageReq, res) => {
   const c = page(req, res); if (!c) return;
-  if (!c.r.notify) return void res.status(403).json({ error: 'signed-in Shraga users only' });
+  if (!c.r.notify) return void res.status(403).json({ error: c.pass.kind === 'user' ? 'this page cannot wake Shraga' : 'signed-in Shraga users only' });
   const message = String(req.body?.message ?? '').trim();
   if (!message) return void res.status(400).json({ error: 'message required' });
   res.json(notifyFromArtifact({ sessionId: req.params.sid, artifactId: req.params.id, by: c.pass.who, message }));

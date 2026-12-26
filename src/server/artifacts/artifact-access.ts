@@ -21,11 +21,13 @@ const SIGNIN = 'artifact-signin';
 const PASS_TTL = 12 * 3600;
 export const PAGE_COOKIE_TTL = 7 * 24 * 3600;
 
-export type Access = { mode: 'signed-in' | 'public'; publicRead: 'own' | 'all'; publicWrite?: boolean };
+export type Access = { mode: 'signed-in' | 'public'; publicRead: 'own' | 'all'; publicWrite?: boolean; /** See Artifact.confined. */ confined?: true };
 export type Viewer = { kind: 'user'; uid: string; email: string; who: string } | { kind: 'anon'; who: string };
 export type PassClaims = { sid: string; aid: string; kind: 'user' | 'anon'; who: string; uid?: string };
 
-export function accessOf(html: string): Access {
+/** `confined` comes from the index and wins over everything the page says about itself. */
+export function accessOf(html: string, confined = false): Access {
+  if (confined) return { mode: 'signed-in', publicRead: 'own', confined: true };
   const m = parseMeta(html) ?? {};
   const mode = m.access === 'public' ? 'public' : 'signed-in';
   return { mode, publicRead: m.publicRead === 'all' ? 'all' : 'own', ...(mode === 'public' && m.publicWrite === true ? { publicWrite: true } : {}) };
@@ -89,6 +91,6 @@ export function rights(c: PassClaims, a: Access) {
     writeShared: user || (a.mode === 'public' && !!a.publicWrite),
     readAllResponses: user || a.publicRead === 'all',
     submit: user || a.mode === 'public',
-    notify: user, // waking the agent costs a model turn: signed-in users only
+    notify: user && !a.confined, // waking the agent costs a model turn: signed-in users only
   };
 }
