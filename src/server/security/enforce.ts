@@ -100,7 +100,7 @@ export function filterMcpServers(servers: McpConfig | undefined, p: Pick<Profile
  * - MCP OAuth / local-auth signing secrets live in data/ files, not env; the file gate below covers them.
  */
 const SECRET_ENV_EXACT = new Set(['OWNERS', 'INTERNAL_API_TOKEN', 'DATA_SYNC_WEBHOOK_SECRET', 'GOOGLE_APPLICATION_CREDENTIALS']);
-const SECRET_ENV_RE = /^FIREBASE_SERVICE_ACCOUNT_JSON(?:_[A-Z0-9]+)?$|(?:^|_)(?:CLIENT|SIGNING|WEBHOOK|JWT|SESSION|AUTH|OAUTH|COOKIE)_SECRET$/;
+const SECRET_ENV_RE = /^FIREBASE_SERVICE_ACCOUNT_JSON(?:_[A-Z0-9]+)?$|(?:^|_)(?:CLIENT|SIGNING|WEBHOOK|JWT|SESSION|AUTH|OAUTH|COOKIE)_SECRET$|_FIRE_(?:TOKEN|URL)$/;
 export const isServerSecretEnv = (key: string) => SECRET_ENV_EXACT.has(key) || SECRET_ENV_RE.test(key);
 
 /** What any agent process needs to run at all: OS basics, network/TLS, and the CLI's own model credentials/config. */

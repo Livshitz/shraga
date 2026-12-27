@@ -28,6 +28,7 @@ import { admitTurn } from '../security/runtime.ts';
 import { getChannelContext, invalidateChannelContext, trustedMessages, type AuthorTrust } from './context-cache.ts';
 import { noteSlackSeen } from '../downtime.ts';
 import { addresseeCheck, tagsSomeoneElse } from './addressee.ts';
+import { handleTagTrigger, liveDeps } from './tag-triggers.ts';
 import { getOrCreateSession, registerThreadAlias, setLastMessageTs, setUseUserToken, findSlackSessionBySessionId, getProactiveOrigin, hasSessionForThread, sessionIdForThread, isSlackBotPlaceholderEmail } from './sessions.ts';
 
 const MAX_DOWNLOAD_SIZE = 25 * 1024 * 1024;
@@ -149,6 +150,9 @@ async function* pumpStream(
 
 // ── onMessage: one agent turn as an AsyncIterable<AgentEvent> ──────────────────────
 export async function* runAgentTurn(msg: IngressMessage): AsyncGenerator<AgentEvent> {
+  // Configured tag triggers (data/slack-tag-triggers.json) answer in code, without an agent turn.
+  const trig = await handleTagTrigger({ channel: msg.channel, user: msg.user, text: msg.text, botId: msg.botId, raw: msg.raw as any }, liveDeps());
+  if (trig) { if (trig.reply) yield { type: 'text_delta', text: trig.reply }; return; }
   const channel = msg.channel;
   const isDM = msg.isDM;
   const threadTs = msg.threadTs;
