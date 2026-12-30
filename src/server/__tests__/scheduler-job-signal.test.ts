@@ -1,4 +1,7 @@
 import { describe, test, expect, beforeAll } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { Schedule, ScheduleRunSummary } from '../scheduler/types.ts';
 import type { ConvBlock } from '../sessions.ts';
 
@@ -23,7 +26,7 @@ beforeAll(async () => {
 });
 
 let n = 0;
-async function runJobCommand(command: string) {
+async function runJobCommand(command: string, registerRun: (sid: string, ac: AbortController) => void = () => {}) {
   const id = `job-signal-test-${++n}`;
   const schedule: Schedule = {
     id,
@@ -37,7 +40,7 @@ async function runJobCommand(command: string) {
     updatedAt: Date.now(),
     runCount: 0,
   };
-  const summary = await runSchedule(schedule, () => {}, () => {});
+  const summary = await runSchedule(schedule, () => {}, registerRun);
   const text = loadConversation(summary.sessionId)
     .flatMap((m) => m.blocks)
     .map((b: any) => b.text ?? '')
@@ -56,6 +59,24 @@ describe('job runs report HOW they ended', () => {
     // The progress output is kept as CONTEXT, never passed off as the error itself.
     expect(summary.error).toContain('summarized 5 sessions');
     expect(text).toContain('interrupted');
+  }, 15_000);
+
+  test('a signal that hits only the command, not the shell around it, counts the same', async () => {
+    const { summary } = await runJobCommand(`${process.execPath} -e "process.kill(process.pid, 'SIGKILL')"`);
+    expect([summary.status, summary.error]).toEqual(['aborted', expect.stringContaining('SIGKILL')]);
+  }, 15_000);
+
+  test('stopping a run stops the command itself, also behind another one', async () => {
+    const pidFile = join(mkdtempSync(join(tmpdir(), 'job-stop-')), 'pid');
+    const began = Date.now();
+    const { summary } = await runJobCommand(`true; ${process.execPath} -e "require('fs').writeFileSync('${pidFile}', String(process.pid)); setTimeout(() => {}, 10000)"; true`, (_sid, ac) => {
+      const t = setInterval(() => { if (existsSync(pidFile)) { clearInterval(t); setTimeout(() => ac.abort(), 50); } }, 20);
+    });
+    expect(summary.status).toBe('aborted');
+    expect(Date.now() - began).toBeLessThan(8_000);
+    const alive = () => { try { return process.kill(Number(readFileSync(pidFile, 'utf-8')), 0); } catch { return false; } };
+    for (let i = 0; i < 100 && alive(); i++) await Bun.sleep(20); // the system takes a moment to clear it away
+    expect(alive()).toBe(false);
   }, 15_000);
 
   test('a non-zero exit keeps its exit code even when the job printed output', async () => {

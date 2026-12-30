@@ -19,6 +19,7 @@ import { security, admitTurn, requestIp } from './security/runtime.ts';
 import { makeProgressEmitter } from './mcp-progress.ts';
 import { lookupIdempotent, rememberIdempotent } from './idempotency.ts';
 import { artifactStore } from './artifacts/artifact-store.ts';
+import { pressesOf } from './artifacts/artifact-notify.ts';
 import type { WsEvent } from './claude.ts';
 
 export type RunChatTurnResult =
@@ -361,7 +362,7 @@ export function createShragaMcp(deps: McpServerDeps) {
   // ── Artifact data (state saved by artifact pages: ranks, picks, comments, form answers) ──
 
   base.describeMCP('/artifacts/data', 'GET', {
-    description: 'Read the data an artifact page saved: shared values (shraga.save) and per-person responses (shraga.submit). Returns { entries: [{ key, value, updatedBy, updatedAt }], responses: [{ who, kind: user|anon, value, updatedAt }] }, or one shared entry when key is given.',
+    description: 'Read the data an artifact page saved: shared values (shraga.save) and per-person responses (shraga.submit). Returns { entries: [{ key, value, updatedBy, updatedAt }], responses: [{ who, kind: user|anon, value, updatedAt }], sends: [{ at, by, status, error }] = every "Send to Shraga" press and what became of it }, or one shared entry when key is given.',
     params: {
       sessionId: { description: 'Session (conversation) id that owns the artifact', type: 'string', required: true },
       artifactId: { description: 'Artifact id (art_…)', type: 'string', required: true },
@@ -373,7 +374,7 @@ export function createShragaMcp(deps: McpServerDeps) {
     try {
       const sid = str(req.query.sessionId), aid = str(req.query.artifactId), key = str(req.query.key);
       if (!sid || !aid) return json({ error: 'sessionId and artifactId required' }, { status: 400 });
-      if (!key) return json({ entries: artifactStore().list(sid, aid), responses: artifactStore().responses(sid, aid) });
+      if (!key) return json({ entries: artifactStore().list(sid, aid), responses: artifactStore().responses(sid, aid), sends: pressesOf(sid, aid) });
       const e = artifactStore().get(sid, aid, key);
       return e ? json(e) : json({ error: 'no such key' }, { status: 404 });
     } catch (e) { return json({ error: errMessage(e) }, { status: 500 }); }

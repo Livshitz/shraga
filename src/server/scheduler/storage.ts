@@ -136,7 +136,7 @@ const runLockMaxAgeMs = () => Number(process.env.SCHEDULER_RUN_LOCK_MAX_AGE_MS ?
  * Single-writer by design (only the DATA_SYNC_SCHEDULER_ACTIVE instance fires), so this is a
  * read-then-write, not an atomic CAS.
  */
-export function acquireRunLock(scheduleId: string, window: number): RunningMarker | null {
+export function acquireRunLock(scheduleId: string, window: number, given: Pick<RunningMarker, 'override' | 'event'> = {}): RunningMarker | null {
   const existing = readRunningMarker(scheduleId);
   if (existing) {
     const alive = isProcessAlive(existing.pid);
@@ -148,9 +148,15 @@ export function acquireRunLock(scheduleId: string, window: number): RunningMarke
       : `held ${Math.round(age / 60_000)}m by live pid ${existing.pid}, past the ${Math.round(maxAge / 60_000)}m lock ceiling — assuming pid reuse`;
     console.log(`[scheduler] reclaiming run lock for ${scheduleId} — ${why} (window ${new Date(existing.window ?? existing.startedAt).toISOString()})`);
   }
-  const marker: RunningMarker = { pid: process.pid, startedAt: Date.now(), scheduleId, window };
+  const marker: RunningMarker = { pid: process.pid, startedAt: Date.now(), scheduleId, window, ...given };
   writeRunningMarker(marker);
   return marker;
+}
+
+/** Where a schedule's script writes its own exit code: it may outlive this process, or end while none is there to see it. */
+export const jobExitFile = (scheduleId: string): string => `${RUNNING_DIR}/${scheduleId}.exit`;
+export function readJobExit(scheduleId: string): number | null {
+  try { return Number.parseInt(readFileSync(jobExitFile(scheduleId), 'utf-8'), 10); } catch { return null; }
 }
 
 /** Re-point a held lock at a spawned child process. Only ever touches a lock THIS process holds,

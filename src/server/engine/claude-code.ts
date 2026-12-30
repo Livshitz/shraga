@@ -623,6 +623,15 @@ export class ClaudeCodeEngine implements AgentEngine {
     const outstandingTasks = new Set<string>();
     const foregroundTasks = new Set<string>();
 
+    // The link to the CLI's transcript. Written with the first output and not only at the end: a turn that a restart kills has
+    // no end, and without the link it would go on from our text alone, blind to the tool calls it had already made.
+    const saveMapping = () => {
+      if (!plan.persist || !opts.sessionId || !lastSessionId || !sawOutput) return false;
+      setClaudeResume(opts.sessionId, { ...plan.persist, claudeSessionId: lastSessionId, ...(initModel ? { model: initModel } : {}) });
+      return true;
+    };
+    let mapped = false;
+
     const iter = q[Symbol.asyncIterator]();
     let pendingNext: Promise<IteratorResult<any>> | null = null;
     let waitingForBg = false;
@@ -667,6 +676,7 @@ export class ClaudeCodeEngine implements AgentEngine {
         if (res.done) break;
         const m = res.value as any;
         messageCount++;
+        mapped ||= saveMapping();
 
         if (m.session_id && !lastSessionId) {
           lastSessionId = m.session_id;
@@ -931,8 +941,7 @@ export class ClaudeCodeEngine implements AgentEngine {
       // widens the window in which the credentials sit on disk.
       mcpConfigFile?.cleanup();
       // Save the mapping once this attempt really ran a turn (incl. an aborted one — the transcript holds it).
-      if (plan.persist && opts.sessionId && lastSessionId && sawOutput) {
-        setClaudeResume(opts.sessionId, { ...plan.persist, claudeSessionId: lastSessionId, ...(initModel ? { model: initModel } : {}) });
+      if (saveMapping()) {
         if (plan.resumeId && plan.resumeId !== lastSessionId) console.warn(`[claude] Resume returned a new session id ${lastSessionId} (was ${plan.resumeId})`);
       }
     }

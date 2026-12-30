@@ -40,9 +40,11 @@
 import crypto from 'node:crypto';
 import type { ServerFeature, FeatureContext } from '../features.ts';
 import { streamChat } from '../claude.ts';
+import { acceptRun, onRunRecovery, type RunHandle } from '../accepted-runs.ts';
+import { RESUME_PROMPT } from '../turn-cutoff.ts';
 import { getMcpConfig } from '../mcp.ts';
 import {
-  appendMessage, upsertSession, setRunStatus, acquireSessionLock, releaseSessionLock,
+  appendMessage, clearPartial, upsertSession, setRunStatus, acquireSessionLock, releaseSessionLock,
   type ConvBlock,
 } from '../sessions.ts';
 import { apiKeyPrincipal, validateApiKey } from '../api-keys.ts';
@@ -103,6 +105,19 @@ export interface TurnRequestBody {
   accepts?: unknown;
 }
 
+/** The turn is on the ledger, with everything it needs, so it is finished into the same row after a restart. */
+const LANE = 'webhook-turn';
+type WebhookTurn = Parameters<typeof runWebhookTurn>[0];
+
+onRunRecovery<WebhookTurn>(LANE, {
+  async resume(handle) {
+    const { run: { status, payload } } = handle;
+    clearPartial(payload.sessionId);
+    await turnIntoRow({ ...payload, ...(status === 'accepted' ? {} : { resumePrompt: `${RESUME_PROMPT}\n\nWhat you were asked:\n${payload.prompt}` }) }, handle);
+  },
+  giveUp: ({ payload: p }) => new WebhookStreamer({ callback: p.callback, convId: p.convId, msgId: p.msgId, sendSegments: p.sendSegments, ...(p.streamer ?? {}) }).fail('This was cut off by several restarts. Please send it again.'),
+});
+
 /** Run one turn, streaming into the receiver's row. Errors settle the row VISIBLY — a reader must
  *  never be left watching a "typing…" placeholder that will never resolve. Exported so an add-on
  *  with its own ingress (a queue consumer, say) can reuse the run half without the route half. */
@@ -114,7 +129,11 @@ export async function runWebhookTurn(args: {
   principal: Principal;
   streamer?: WebhookLaneOptions['streamer'];
 }): Promise<void> {
-  const { callback, convId, msgId, sessionId, prompt, uid, userEmail, sendSegments, channel, source, principal } = args;
+  return turnIntoRow(args, acceptRun({ kind: LANE, sessionId: args.sessionId, payload: args }));
+}
+
+async function turnIntoRow(args: WebhookTurn & { resumePrompt?: string }, handle: RunHandle<WebhookTurn>): Promise<void> {
+  const { callback, convId, msgId, sessionId, prompt, uid, userEmail, sendSegments, channel, source, principal, resumePrompt } = args;
   const streamer = new WebhookStreamer({ callback, convId, msgId, sendSegments, ...(args.streamer ?? {}) });
   const abortController = new AbortController();
 
@@ -125,17 +144,19 @@ export async function runWebhookTurn(args: {
     // sessionId defaults to convId, so this is genuinely "you sent two messages into the same
     // thread while the first was still running". Say so rather than dropping it silently.
     await streamer.fail('That conversation is already processing a message — wait for it to finish.');
+    handle.failed('the conversation was busy');
     return;
   }
   upsertSession(sessionId, prompt, { uid, email: userEmail });
-  appendMessage(sessionId, { id: crypto.randomUUID(), role: 'user', blocks: [{ type: 'text', text: prompt }], channel });
+  if (!resumePrompt) appendMessage(sessionId, { id: crypto.randomUUID(), role: 'user', blocks: [{ type: 'text', text: prompt }], channel });
+  handle.started();
   setRunStatus(sessionId, 'running', 'web');
 
   const blocks: ConvBlock[] = [];
   let text = '';
   try {
     for await (const ev of streamChat({
-      principal, prompt, sessionId, uid, userEmail,
+      principal, prompt: resumePrompt ?? prompt, sessionId, uid, userEmail,
       mcpServers: getMcpConfig(uid),
       abortController,
       context: { source, user: userEmail },
@@ -158,12 +179,15 @@ export async function runWebhookTurn(args: {
         if (text) { blocks.push({ type: 'text', text }); text = ''; }
         blocks.push({ type: 'error', text: ev.message });
         await streamer.fail(ev.message);
+        handle.failed(ev.message);
         return;
       }
     }
     if (text) blocks.push({ type: 'text', text });
     await streamer.finish();
+    handle.done();
   } catch (err) {
+    handle.failed((err as Error).message || 'agent error');
     console.error(`[${channel}] turn failed:`, (err as Error).message);
     await streamer.fail((err as Error).message || 'agent error');
   } finally {

@@ -41,11 +41,13 @@ test('a turn that reaches idle clears the retry count — for every origin, not 
   }
 });
 
-test('a drain-time idle does not clear it — that turn WAS killed by the restart', () => {
-  seed('s-drain');
-  sessions.incrementRetryCount('s-drain');
+test('a turn that the shutdown stopped stays marked for recovery; one that still ended by itself does not', () => {
+  for (const id of ['s-stopped', 's-ended']) { seed(id); sessions.setRunStatus(id, 'running', 'web'); sessions.incrementRetryCount(id); }
   sessions.setShuttingDown();
-  sessions.setRunStatus('s-drain', 'idle');
-  expect(sessions.getSession('s-drain')?.runRetryCount).toBe(1);
-  expect(sessions.getSession('s-drain')?.runStatus).not.toBe('idle');
+  sessions.markInterrupted('s-stopped');
+  sessions.setRunStatus('s-stopped', 'idle');
+  sessions.setRunStatus('s-ended', 'idle');
+  expect(sessions.getSession('s-stopped')).toMatchObject({ runStatus: 'running', runRetryCount: 1 });
+  // It used to stay `running` too, and was then done a second time after the restart.
+  expect(sessions.getSession('s-ended')).toMatchObject({ runStatus: 'idle', runRetryCount: 0 });
 });

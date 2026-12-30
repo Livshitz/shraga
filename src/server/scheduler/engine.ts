@@ -1,8 +1,9 @@
-import { loadSchedules, saveSchedules, readCompletionMarker, writeCompletionMarker, readRunningMarker, isProcessAlive, loadThrottleState, saveThrottleState, acquireRunLock, clearRunningMarker, markRunStarted, releaseAttemptWindow } from './storage.ts';
+import { loadSchedules, saveSchedules, readCompletionMarker, writeCompletionMarker, readRunningMarker, isProcessAlive, loadThrottleState, saveThrottleState, acquireRunLock, clearRunningMarker, readJobExit, markRunStarted, releaseAttemptWindow } from './storage.ts';
 import { computeNextRun, computePrevRun, validateTrigger } from './timing.ts';
 import { runSchedule, type ResumeOptions, type EventContext } from './runner.ts';
 import { backfillScope, ensureBuiltinSchedules } from './builtins.ts';
 import { emitEvent } from '../events/bus.ts';
+import { acceptRun, onRunRecovery, type RunHandle } from '../accepted-runs.ts';
 import { getSessionUrl } from '../shraga-config.ts';
 import type { Schedule, MissedPolicy, RunOutcome, RunRefusal } from './types.ts';
 
@@ -13,6 +14,8 @@ interface QueuedFire {
   firedAt: number;
   override?: string;
   eventCtx?: EventContext;
+  /** Its record on disk; ends when it starts. */
+  kept: RunHandle;
 }
 
 interface RuntimeState {
@@ -48,6 +51,9 @@ const MAX_TIMER_MS = 2_147_483_647;
  *  Never flip persisted `enabled` flags here: a later save (toggle/upsert/run) would
  *  cement the disablement into schedules.json and data-sync would spread it. */
 let schedulerActive = false;
+/** Down for less than this = a restart, not an outage. */
+const BRIEF_RESTART_MS = 15 * 60_000;
+let briefRestart = false;
 const state: RuntimeState = {
   schedules: [],
   timer: null,
@@ -59,8 +65,10 @@ const state: RuntimeState = {
 
 // ── Public API ──────────────────────────────────────────────────────────────
 
-export function start(broadcast: Broadcast): void {
+/** `lastAliveAt`: when the process before this one was last seen alive. */
+export function start(broadcast: Broadcast, lastAliveAt?: number | null): void {
   state.broadcast = broadcast;
+  briefRestart = !!lastAliveAt && Date.now() - lastAliveAt < BRIEF_RESTART_MS;
   const loaded = loadSchedules();
   backfillScope(loaded);
   state.schedules = ensureBuiltinSchedules(loaded);
@@ -156,6 +164,19 @@ export function start(broadcast: Broadcast): void {
     }, catchupDelayMs());
   }
 
+  onRunRecovery<{ id: string; firedAt: number; override?: string; eventCtx?: EventContext }>('schedule', {
+    async resume({ run: { payload: p }, done, failed }) {
+      const s = getSchedule(p.id);
+      if (!s?.enabled) return failed('the schedule is gone or switched off');
+      const verdict = briefRestart ? { replay: true as const } : judgeMissed(s, p.firedAt);
+      if (!verdict.replay) return failed(verdict.message);
+      // The run it waited for may still be at it, as a script that outlived the last process.
+      for (let held; !state.running.has(p.id) && (held = readRunningMarker(p.id)) && isProcessAlive(held.pid); ) await new Promise((r) => setTimeout(r, 1_000));
+      done(); // it starts now, or waits under a record of its own
+      enqueueFire(s, p.firedAt, p.override, true, p.eventCtx);
+    },
+  });
+
   saveSchedules(state.schedules);
   replan();
   console.log(`[scheduler] started with ${state.schedules.length} schedule(s)`);
@@ -207,6 +228,7 @@ export function deleteSchedule(id: string): boolean {
   const idx = state.schedules.findIndex((s) => s.id === id);
   if (idx < 0) return false;
   state.schedules.splice(idx, 1);
+  for (const f of state.queues.get(id) ?? []) f.kept.failed('the schedule was deleted');
   state.queues.delete(id);
   clearRearm(id);
   const ac = state.running.get(id);
@@ -346,6 +368,15 @@ export function resumeRun(scheduleId: string, sessionId: string, prompt: string)
     console.log(`[scheduler] resumeRun: ${scheduleId} already running — skipping resume`);
     return refuse('already-running', `${s.name} is already running`);
   }
+  // A script can end after the server did. Then this run is over, however it went, and running it again would be a second one.
+  const exit = s.task.kind === 'job' ? readJobExit(scheduleId) : null;
+  if (exit !== null) {
+    const at = Date.now();
+    if (exit === 0) writeCompletionMarker({ completedAt: at, triggeredBy: 'scheduler', scheduleId, lastAttemptAt: at, attemptWindow: interruptedWindow(s) ?? at, status: 'ok' });
+    if (s.lastRun) { s.lastRun = { at, sessionId, status: exit === 0 ? 'ok' : 'error', ...(exit && { error: `exit code ${exit}` }) }; saveSchedules(state.schedules); }
+    clearRunningMarker(scheduleId);
+    return refuse(exit === 0 ? 'already-completed' : 'already-attempted', `its script ended by itself with exit code ${exit}`);
+  }
   const window = interruptedWindow(s);
   // A resume continues an existing conversation rather than starting a fresh one, so it dodges
   // the duplicate-side-effect problem — but it does NOT dodge the "is this work still the work
@@ -364,7 +395,9 @@ export function resumeRun(scheduleId: string, sessionId: string, prompt: string)
       console.log(`[scheduler] not resuming ${scheduleId} — ${msg}`);
       return refuse('already-completed', msg);
     }
-    const verdict = judgeMissed(s, window);
+    // `onMissed` and the ceiling are about work that became late because we were away. A run that began in time and was cut off
+    // by a restart of a few seconds missed nothing: it goes on, also with `skip`, and also when it had been running for hours.
+    const verdict = briefRestart ? { replay: true as const } : judgeMissed(s, window);
     if (!verdict.replay) {
       console.log(`[scheduler] not resuming ${scheduleId} — ${verdict.message}`);
       noteMissed(s, window, verdict.reason);
@@ -372,7 +405,8 @@ export function resumeRun(scheduleId: string, sessionId: string, prompt: string)
     }
   }
   console.log(`[scheduler] resuming ${scheduleId} in-place on session ${sessionId.slice(0, 30)}…`);
-  return startRun(s, window ?? Date.now(), undefined, { sessionId, prompt });
+  const given = readRunningMarker(scheduleId);
+  return startRun(s, window ?? Date.now(), given?.override, { sessionId, prompt }, given?.event);
 }
 
 // ── Internals ───────────────────────────────────────────────────────────────
@@ -654,9 +688,12 @@ function enqueueFire(s: Schedule, firedAt: number, override?: string, manual = f
   }
 
   // Running — enqueue, dropping oldest if over cap (prefer freshest)
-  q.push({ firedAt, override, eventCtx });
+  // Only in memory it would be lost in a restart, and an event is told once.
+  const kept = acceptRun({ kind: 'schedule', sessionId: `schedule:${s.id}`, payload: { id: s.id, firedAt, override, eventCtx } });
+  q.push({ firedAt, override, eventCtx, kept });
   while (q.length > QUEUE_CAP) {
     const dropped = q.shift();
+    dropped?.kept.failed('too many fires were waiting');
     console.warn(`[scheduler] queue overflow for ${s.id} (cap=${QUEUE_CAP}), dropped fire @ ${dropped?.firedAt}`);
   }
   state.queues.set(s.id, q);
@@ -672,7 +709,7 @@ function enqueueFire(s: Schedule, firedAt: number, override?: string, manual = f
  * exclusive: whichever reaches this first holds a live pid, and the other's acquire fails.
  */
 function startRun(s: Schedule, firedAt: number, override?: string, resume?: ResumeOptions, eventCtx?: EventContext): RunOutcome {
-  const lock = acquireRunLock(s.id, firedAt);
+  const lock = acquireRunLock(s.id, firedAt, { override, event: eventCtx });
   if (!lock) {
     const held = readRunningMarker(s.id);
     const msg = `run lock held by pid ${held?.pid} since ${new Date(held?.startedAt ?? 0).toISOString()}`;
@@ -781,6 +818,7 @@ function startRun(s: Schedule, firedAt: number, override?: string, resume?: Resu
       const q = state.queues.get(s.id);
       if (q && q.length > 0) {
         const next = q.shift()!;
+        next.kept.done();
         state.queues.set(s.id, q);
         const live = getSchedule(s.id);
         if (live) startRun(live, next.firedAt, next.override, undefined, next.eventCtx);

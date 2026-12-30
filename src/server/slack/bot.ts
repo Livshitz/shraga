@@ -26,6 +26,7 @@ import * as contacts from '../contacts.ts';
 import { fromInternal, fromSlack, type Principal } from '../security/principal.ts';
 import { admitTurn } from '../security/runtime.ts';
 import { getChannelContext, invalidateChannelContext, trustedMessages, type AuthorTrust } from './context-cache.ts';
+import { INTERRUPTED_NOTICE } from '../turn-cutoff.ts';
 import { noteSlackSeen } from '../downtime.ts';
 import { addresseeCheck, tagsSomeoneElse } from './addressee.ts';
 import { getOrCreateSession, registerThreadAlias, setLastMessageTs, setUseUserToken, findSlackSessionBySessionId, getProactiveOrigin, hasSessionForThread, sessionIdForThread, isSlackBotPlaceholderEmail } from './sessions.ts';
@@ -125,6 +126,11 @@ async function* pumpStream(
       } else if (ev.type === 'error') {
         // Slack gets it as text (it has no block renderer); the transcript gets a real error block.
         yield { type: 'notice', text: `\n⚠️ ${ev.message}` };
+      } else if (ev.type === 'interrupted') {
+        // The thread hears that it goes on; the transcript keeps the turn open for recovery.
+        writePartial(sessionId, acc.snapshot());
+        yield { type: 'notice', text: INTERRUPTED_NOTICE };
+        return;
       }
       if (terminal) break;
     }
@@ -148,7 +154,7 @@ async function* pumpStream(
 }
 
 // ── onMessage: one agent turn as an AsyncIterable<AgentEvent> ──────────────────────
-export async function* runAgentTurn(msg: IngressMessage): AsyncGenerator<AgentEvent> {
+export async function* runAgentTurn(msg: IngressMessage, onTurnStart?: () => void): AsyncGenerator<AgentEvent> {
   const channel = msg.channel;
   const isDM = msg.isDM;
   const threadTs = msg.threadTs;
@@ -345,6 +351,7 @@ export async function* runAgentTurn(msg: IngressMessage): AsyncGenerator<AgentEv
 
   try {
     setRunStatus(sessionId, 'running', 'slack');
+    onTurnStart?.(); // from here on the session itself is picked up after a restart
     broadcastFn({ type: 'session_messages_changed', sessionId });
     broadcastFn({ type: 'session_busy', sessionId, busy: true });
     yield* pumpStream(

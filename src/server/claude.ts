@@ -3,7 +3,8 @@ import { summarizeText } from './summarize.ts';
 import { dataSync } from './data-sync.ts';
 import type { McpConfig } from './mcp.ts';
 import type { ClaudeAccountRef } from './claude-account.ts';
-import { loadConversation, saveConversation, appendMessage, getSession, setSessionDirectives, addTriggeredSkills, upsertSession, setClaudeResume, getSessionFloor, lowerSessionFloor, type ConvMessage, type ConvBlock } from './sessions.ts';
+import { survivesRestart, type InterruptedEvent } from './turn-cutoff.ts';
+import { loadConversation, saveConversation, appendMessage, getSession, setSessionDirectives, addTriggeredSkills, upsertSession, registerLivePartial, unregisterLivePartial, writePartial, clearPartial, setClaudeResume, getSessionFloor, lowerSessionFloor, type ConvMessage, type ConvBlock } from './sessions.ts';
 import { enforcing, TurnGuard } from './security/enforce.ts';
 import { createTurnAccumulator, type TurnStreamHooks } from './turn-stream.ts';
 import {
@@ -64,6 +65,7 @@ export function saveAgentConfig(config: AgentConfig): void {
 export type { TurnStreamHooks };
 
 export type WsEvent =
+  | InterruptedEvent
   | { type: 'text_delta'; text: string }
   | { type: 'tool_use'; tool: string; toolUseId: string; input: unknown }
   | { type: 'tool_use_input'; toolUseId: string; input: unknown }
@@ -232,6 +234,10 @@ export interface StreamChatOpts {
  *  effective profile the engine applies, and it FAILS CLOSED — no runtime, a resolution error, or an effective
  *  profile with `outbound: false` (e.g. `none`) refuses the turn with an `error` event. */
 export async function* streamChat(opts: StreamChatOpts): AsyncGenerator<WsEvent> {
+  yield* survivesRestart(guardedTurn(opts), opts.sessionId);
+}
+
+async function* guardedTurn(opts: StreamChatOpts): AsyncGenerator<WsEvent> {
   const sec = security();
   const enforce = enforcing();
   if (!sec) {
@@ -559,10 +565,21 @@ export async function consumeStream(
   hooks?: TurnStreamHooks,
 ): Promise<ConvBlock[]> {
   const acc = createTurnAccumulator(hooks ?? {});
-  for await (const ev of stream) {
-    onEvent?.(ev);
-    if (acc.push(ev)) break;
+  const { partialOf } = hooks ?? {};
+  let timer: ReturnType<typeof setInterval> | undefined;
+  if (partialOf) {
+    registerLivePartial(partialOf, () => acc.snapshot());
+    timer = setInterval(() => writePartial(partialOf, acc.snapshot()), 5_000);
   }
-  return acc.finish();
+  try {
+    for await (const ev of stream) {
+      onEvent?.(ev);
+      if (acc.push(ev)) break;
+    }
+    return acc.finish();
+  } finally {
+    clearInterval(timer);
+    if (partialOf) { unregisterLivePartial(partialOf); clearPartial(partialOf); }
+  }
 }
 

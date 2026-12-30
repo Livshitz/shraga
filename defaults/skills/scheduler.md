@@ -185,7 +185,12 @@ curl -s -X PUT -H "Content-Type: application/json" -H "x-internal-token: $INTERN
   1. **Boot catch-up** (cron only) — the process was down when the window passed.
   2. **In-place resume** of a run interrupted mid-flight — every trigger kind
      (`interval`/`once`/`event` have no catch-up, so resume is their only gate; their window is
-     the one the interrupted run recorded when it started).
+     the one the interrupted run recorded when it started). **After a short restart (under 15 minutes
+     down) neither `onMissed` nor the ceiling applies**: the run was not missed, it had begun, and a
+     deploy must not lose it. A fire that was still queued behind another run is kept as well.
+     A prompt run is told to check first what already happened. A job script runs again with the
+     same event and `SHRAGA_RESUMED=1`, unless it is still running or had already ended: **a script
+     that books, sends or pays must look whether it is already there before it does so.**
   3. **A late timer fire** — the process was *frozen*, not killed (laptop lid/standby, NTP step,
      VM pause): same pid, no restart, so catch-up never ran, and the overdue `setTimeout` fires on
      wake. The window is the schedule's `nextRun` (when it *should* have fired), not the wake time.

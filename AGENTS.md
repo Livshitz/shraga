@@ -40,6 +40,22 @@ cwd-based `shraga.config.ts` for the library tier is not built — configure via
 - `defaults/` → `data/` seeding happens in `src/server/seed.ts` at startup. Skills and extensions
   are treated as code (overwritten on boot); other files are only created when missing.
 
+## A restart never loses accepted work
+
+Before you tell anyone "got it" / "queued", the work must be on disk. Two owners, nothing else:
+- a turn of a web, Slack, API or scheduled session: the `running` mark in the session index (`sessions.ts`), resumed by
+  `boot.ts`;
+- everything else (page presses, polls, finished jobs, mails, webhooks, queued fires): `src/server/accepted-runs.ts`.
+  `acceptRun()` before you answer, `started/answered/done/failed` as it goes, and `onRunRecovery(kind, …)` to finish it after a
+  restart. Never keep accepted work only in a closure, a timer or a promise chain.
+
+`turn-cutoff.ts` is what a turn sees when the server stops: `interrupted`, never an error, and `RESUME_PROMPT` tells the resumed
+turn to look at what already happened, so that nothing is done twice. `restart-survival.e2e.test.ts` kills a real server at an
+early, a middle and a late point for every door; a new door gets a case there (`RESTART_FULL=1` = every combination).
+
+The service manager must signal only the server, not its children, or nothing can be wound down: systemd `KillMode=mixed`, with
+`TimeoutStopSec` above `SHRAGA_DRAIN_MS` (how long a shutdown lets running turns finish by themselves, default 8 s).
+
 ## The extension seams
 
 Shraga's core is deliberately small. Optional functionality attaches through these seams. Read

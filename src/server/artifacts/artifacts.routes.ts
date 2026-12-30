@@ -4,7 +4,7 @@ import { getSession, isSessionVisibleTo } from '../sessions.ts';
 import { getArtifact, getArtifactHtml, isConfined, listArtifacts } from './artifacts.service.ts';
 import { artifactStore } from './artifact-store.ts';
 import { injectBridge } from './artifact-bridge.ts';
-import { notifyFromArtifact } from './artifact-notify.ts';
+import { notifyFromArtifact, pressesOf } from './artifact-notify.ts';
 import { parseMeta } from './artifacts.handler.ts';
 import { accessOf, clearPageCookie, issuePass, rights, setPageCookie, verifyPass, viewerFor, type PassClaims } from './artifact-access.ts';
 
@@ -179,7 +179,7 @@ function guard(req: DataReq, res: Response): { by: string } | null {
 artifactsRouter.get('/api/artifacts/:sid/:id/data', requireAuth, (req: DataReq, res) => {
   if (!guard(req, res)) return;
   const s = artifactStore();
-  res.json({ entries: s.list(req.params.sid, req.params.id), responses: s.responses(req.params.sid, req.params.id) });
+  res.json({ entries: s.list(req.params.sid, req.params.id), responses: s.responses(req.params.sid, req.params.id), sends: pressesOf(req.params.sid, req.params.id) });
 });
 
 artifactsRouter.get('/api/artifacts/:sid/:id/data/:key', requireAuth, (req: DataReq, res) => {

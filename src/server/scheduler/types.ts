@@ -118,6 +118,9 @@ export interface RunningMarker {
   /** The window (fire time) this run covers — lets a claimer see WHAT is held, not just that
    *  something is. */
   window?: number;
+  /** What this run was given beyond its schedule. A job that starts again after a restart needs it a second time. */
+  override?: string;
+  event?: { source: string; payload: unknown };
 }
 
 export interface Schedule {

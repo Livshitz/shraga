@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { constants } from 'node:os';
 import { dirname, resolve, isAbsolute } from 'node:path';
 import { DATA_DIR } from '../paths.ts';
 import { capShellPrefix } from '../compute-cap.ts';
 import { streamChat, type PermissionHandler } from '../claude.ts';
 import { fromInternal } from '../security/principal.ts';
 import { getMcpConfig } from '../mcp.ts';
-import { appendMessage, createScheduledSession, updateScheduledSessionStatus, setRunStatus, registerLivePartial, unregisterLivePartial, writePartial, clearPartial, acquireSessionLock, releaseSessionLock, type ConvBlock } from '../sessions.ts';
+import { appendMessage, isShuttingDown, markInterrupted, createScheduledSession, updateScheduledSessionStatus, setRunStatus, registerLivePartial, unregisterLivePartial, writePartial, clearPartial, acquireSessionLock, releaseSessionLock, type ConvBlock } from '../sessions.ts';
 import type { Schedule, ScheduleRunSummary } from './types.ts';
-import { updateRunLockPid, clearRunningMarker, loadSchedules } from './storage.ts';
+import { updateRunLockPid, clearRunningMarker, jobExitFile, loadSchedules } from './storage.ts';
 import { readOutcome, clearOutcome, pendingDeadline, outcomePrompt, MAX_PENDING_MS } from './outcome.ts';
 import { addUnread } from '../unread.ts';
 import { splitDirectiveGroups } from '../directives.ts';
@@ -225,7 +226,7 @@ export async function runSchedule(
 
   const task = schedule.task;
   if (task.kind === 'job') {
-    return await runJobSchedule(schedule, sessionId, abortController, onEvent, eventCtx).finally(() => {
+    return await runJobSchedule(schedule, sessionId, abortController, onEvent, eventCtx, !!resume).finally(() => {
       if (releaseSessionLock(sessionId, abortController)) {
         setRunStatus(sessionId, 'idle');
         onEvent({ type: 'session_busy', sessionId, busy: false });
@@ -511,6 +512,7 @@ async function runJobSchedule(
   abortController: AbortController,
   onEvent: (ev: object) => void,
   eventCtx?: EventContext,
+  resumed = false,
 ): Promise<ScheduleRunSummary> {
   const now = Date.now();
   const task = schedule.task;
@@ -519,7 +521,7 @@ async function runJobSchedule(
   appendMessage(sessionId, {
     id: crypto.randomUUID(),
     role: 'user',
-    blocks: [{ type: 'text', text: `Run: \`${task.command}\`` }],
+    blocks: [{ type: 'text', text: `${resumed ? 'Run again, because a restart cut it off' : 'Run'}: \`${task.command}\`` }],
   });
   onEvent({ type: 'schedule:run_started', scheduleId: schedule.id, sessionId, at: now });
 
@@ -538,8 +540,9 @@ async function runJobSchedule(
   let error: string | undefined;
   // Event-fired jobs see the payload as SHRAGA_EVENT (JSON) — isolated to this spawn, never the
   // command string. Also written as the legacy UNCLAW_EVENT for jobs already reading that name.
-  const extraEnv = eventCtx
-    ? { SHRAGA_EVENT: JSON.stringify(eventCtx), UNCLAW_EVENT: JSON.stringify(eventCtx) }
+  // SHRAGA_RESUMED: a restart cut off this very run, so a script that must not do something twice can check first.
+  const extraEnv = eventCtx || resumed
+    ? { ...(eventCtx && { SHRAGA_EVENT: JSON.stringify(eventCtx), UNCLAW_EVENT: JSON.stringify(eventCtx) }), ...(resumed && { SHRAGA_RESUMED: '1' }) }
     : undefined;
   try {
     await runCommandWithMarker(command, abortController, schedule.id, (chunk) => { output += chunk; }, extraEnv, task.memoryMax);
@@ -555,6 +558,11 @@ async function runJobSchedule(
     // "error" is just the job's own progress output (the process never got to throw anything).
     // `aborted` is the existing status for "ended without failing" and the notifier ignores it.
     const killed = typeof err?.signal === 'string';
+    // By our own shutdown: then it is not over but interrupted, and recovery starts it again (turn-cutoff.ts).
+    if (killed && isShuttingDown() && !abortController.signal.aborted) {
+      markInterrupted(sessionId);
+      await new Promise<never>(() => {});
+    }
     status = abortController.signal.aborted || killed ? 'aborted' : 'error';
     error = err?.message ?? String(err);
     appendMessage(sessionId, {
@@ -584,7 +592,11 @@ async function runJobSchedule(
 
 function runCommandWithMarker(command: string, abortController: AbortController, scheduleId: string, onChunk?: (chunk: string) => void, extraEnv?: Record<string, string>, memoryMax?: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(capShellPrefix(memoryMax) + command, {
+    // In a subshell, so that an `exit` in the command does not skip the line that records it.
+    const exitFile = jobExitFile(scheduleId);
+    mkdirSync(dirname(exitFile), { recursive: true });
+    rmSync(exitFile, { force: true });
+    const child = spawn(`${capShellPrefix(memoryMax)}(\n${command}\n)\ncode=$?; echo $code > '${exitFile}'; exit $code`, {
       // Anchor job cwd to the dir CONTAINING the data dir, not the server's launch dir. Builtin +
       // user job commands are cwd-relative (`bun run data/scripts/X.ts`), so they must resolve
       // against DATA_DIR regardless of where/how the server was started. `process.cwd()` only worked
@@ -595,6 +607,7 @@ function runCommandWithMarker(command: string, abortController: AbortController,
       env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
       shell: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true, // a process group of its own, so that stopping it reaches the command and not only the shell around it
     });
 
     // Re-point the held lock at the child: the job outlives nothing here, but if the server dies
@@ -610,10 +623,12 @@ function runCommandWithMarker(command: string, abortController: AbortController,
     child.stdout?.on('data', handleData);
     child.stderr?.on('data', handleData);
 
-    abortController.signal.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+    abortController.signal.addEventListener('abort', () => { try { process.kill(-child.pid!, 'SIGTERM'); } catch { /* it has just ended */ } }, { once: true });
     child.on('error', reject);
-    child.on('close', (code, signal) => {
+    child.on('close', (code, ownSignal) => {
       const trimmed = output.trim();
+      // The shell reports a command that a signal ended as 128 + its number.
+      const signal = ownSignal ?? Object.entries(constants.signals).find(([, n]) => code === 128 + n)?.[0];
       if (code === 0) return resolve(trimmed);
       // Always state HOW it ended. The old form used the command's own output as the message whenever
       // it had produced any, so a killed job reported its progress logs as "the error" and the actual

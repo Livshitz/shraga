@@ -13,7 +13,7 @@ process.on('unhandledRejection', (reason) => {
 });
 import { createServer, STATUS_CODES } from 'node:http';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,8 +25,8 @@ import { streamChat, consumeStream, getAgentConfig, saveAgentConfig, getClaudeAu
 import { mountFeatures, registerFeature, resumeFeatureSession, collectFeatureFlags, collectSidecarRoutes } from './features.ts';
 import { registerSpaCatchAll } from './spa-catchall.ts';
 import { slackFeature } from './slack/feature.ts';
-import { dataPath } from './paths.ts';
-import { getAllSessions, getSession, getSessionHistory, upsertSession, appendMessage, saveConversation, loadConversation, setSessionDirectives, getAutoApprove, setAutoApprove, getSessionsByScheduleId, getSessionsVisibleTo, isSessionVisibleTo, setRunStatus, incrementRetryCount, getRunningSessions, getActiveLockCount, updateScheduledSessionStatus, setShuttingDown, backfillSessionVisibility, writePartial, readPartial, clearPartial, registerLivePartial, unregisterLivePartial, readLivePartial, acquireSessionLock, releaseSessionLock, replaceSessionLock, isSessionLocked, getSessionAbortController, forkSession, generateSessionTitle, toListItem, pageSessions, isOwnSession, type ConvBlock, type ConvMessage, type SessionMeta } from './sessions.ts';
+import { APP_ROOT, dataPath } from './paths.ts';
+import { getAllSessions, getSession, getSessionHistory, upsertSession, appendMessage, saveConversation, loadConversation, setSessionDirectives, getAutoApprove, setAutoApprove, getSessionsByScheduleId, getSessionsVisibleTo, isSessionVisibleTo, setRunStatus, incrementRetryCount, getRunningSessions, getActiveLockCount, updateScheduledSessionStatus, setShuttingDown, flushLivePartials, backfillSessionVisibility, writePartial, readPartial, clearPartial, registerLivePartial, unregisterLivePartial, readLivePartial, acquireSessionLock, releaseSessionLock, replaceSessionLock, isSessionLocked, getSessionAbortController, forkSession, generateSessionTitle, toListItem, pageSessions, isOwnSession, type ConvBlock, type ConvMessage, type SessionMeta } from './sessions.ts';
 import { setBroadcaster, emitToSession } from './session-bus.ts';
 import { TURN_CONTROL_EVENTS } from './turn-stream.ts';
 import * as scheduler from './scheduler/index.ts';
@@ -47,7 +47,9 @@ import { registerMcpOAuthRoutes } from './mcp-oauth.ts';
 import { registerEventRoutes } from './events/routes.ts';
 import { reclaimStalePort } from './port-reclaim.ts';
 import { listenWithRetry } from './listen-retry.ts';
-import { startHeartbeat, recordBootGap, buildReport } from './downtime.ts';
+import { startHeartbeat, recordBootGap, readHeartbeat, buildReport } from './downtime.ts';
+import { acceptRun, hasOpenRun, onRunRecovery, recoverRuns, settled } from './accepted-runs.ts';
+import { cutRunningTurns, notWhileStopping, RESUME_PROMPT } from './turn-cutoff.ts';
 import { registerWebhook } from './events/webhook.ts';
 import { startEventDispatcher } from './events/dispatcher.ts';
 import { seedOperators } from './contacts.ts';
@@ -752,6 +754,7 @@ async function runChatTurn(
       context: opts.context ?? { source: 'api', user: userEmail },
       onPermissionRequest: async () => ({ allow: true }),
     }), onEvent, {
+      partialOf: sid,
       // Same reason as the wake lane: an /api/chat or MCP-driven turn used to surface nothing to a
       // web viewer until it ended, and dropped an add-on engine's subagent events entirely.
       maxResultChars: STREAMED_RESULT_MAX,
@@ -827,20 +830,24 @@ app.post('/api/chat', requireAuth, async (req, res) => {
       admission.release();
       return void res.status(409).json({ error: 'Session is already processing a request' });
     }
+    // The turn itself is picked up after a restart by its session; whom to tell is known only here.
+    const owed = callbackUrl ? acceptRun({ kind: 'api-callback', sessionId: sid, payload: { callbackUrl } }) : undefined;
     res.json({ sessionId: sid, status: 'accepted' });
     const result = await run();
-    if (callbackUrl) {
-      try {
-        await fetch(callbackUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(result),
-        });
-      } catch (err: any) {
-        console.error(`[api-chat] callback failed (${callbackUrl}):`, err.message);
-      }
-    }
+    if (owed) await callBack(callbackUrl!, result).then(owed.done, (e) => owed.failed(e.message));
   }
+});
+
+async function callBack(url: string, result: object): Promise<void> {
+  await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(result) });
+}
+onRunRecovery<{ callbackUrl: string }>('api-callback', {
+  async resume({ run: { sessionId, payload }, done }) {
+    while (isSessionLocked(sessionId)) await new Promise((r) => setTimeout(r, 2_000)); // recovery has it running by now
+    const blocks = loadConversation(sessionId).findLast((m) => m.role === 'assistant')?.blocks ?? [];
+    await callBack(payload.callbackUrl, { sessionId, blocks, text: blocks.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n') });
+    done();
+  },
 });
 
 app.get('/api/workspace', requireAuth, (_req, res) => {
@@ -1327,9 +1334,10 @@ if (!PASSIVE) {
   // gap, or (once startHeartbeat is running) erase it. Order vs the scheduler's catch-up doesn't
   // matter for the join: missedSchedules() reads the two files independently, at report time.
   // Passive twins never write here — single-active-writer, same rule as the scheduler.
+  const lastAliveAt = readHeartbeat(); // the process before this one: how long an interrupted run has really been waiting
   recordBootGap();
   startHeartbeat();
-  scheduler.start(broadcast);
+  scheduler.start(broadcast, lastAliveAt);
   startEventDispatcher();
   // Modules reconcile MUST follow scheduler.start(): upsertSchedule mutates the engine's
   // in-memory list, which is empty (and would be saved over schedules.json) before start.
@@ -1353,9 +1361,9 @@ initPolls({
   // prevent. Waiting (bounded) rather than failing fast, because the whole point of a wake is that
   // the outcome gets told: a busy session usually means another wake is mid-turn and will be done in
   // seconds.
-  runTurn: async ({ prompt, sessionId, uid, userEmail }) => {
+  runTurn: async ({ prompt, sessionId, uid, userEmail, onStart, waitMs = WAKE_LOCK_WAIT_MS }) => {
     const abortController = new AbortController();
-    const deadline = Date.now() + WAKE_LOCK_WAIT_MS;
+    const deadline = Date.now() + waitMs;
     while (!acquireSessionLock(sessionId, 'api', abortController)) {
       if (Date.now() >= deadline) {
         // Give up by returning NOTHING, never by throwing. A throw propagates out of wake.ts's
@@ -1364,12 +1372,14 @@ initPolls({
         // no form at all, after wake.ts had already appended the trigger prompt (a question with no
         // answer in the transcript). Empty blocks are the 'no-output' contract callers already
         // handle: the job store then delivers its raw report instead. Degraded, but never silent.
-        console.warn(`[wake] session ${sessionId} stayed busy for ${Math.round(WAKE_LOCK_WAIT_MS / 1000)}s — skipping the turn; the caller falls back to a raw report`);
+        console.warn(`[wake] session ${sessionId} stayed busy for ${Math.round(waitMs / 1000)}s — skipping the turn; the caller falls back to a raw report`);
         return [];
       }
       await new Promise((r) => setTimeout(r, 2_000));
     }
+    await notWhileStopping();
     try {
+      onStart?.();
       // Stream it. A woken turn (a background job reporting back, a poll firing) used to surface
       // NOTHING until it ended — and an add-on engine's subagent events were dropped outright — so a
       // turn that dispatched a worker was indistinguishable from one that only claimed to.
@@ -1377,6 +1387,7 @@ initPolls({
         streamChat({ principal: fromInternal({ uid, email: userEmail, lane: 'wake' }), prompt, sessionId, uid, userEmail, mcpServers: getMcpConfig(uid), abortController, onPermissionRequest: async () => ({ allow: true }), scheduled: isScheduledSession(sessionId) }),
         createArtifactTap(sessionId, (e) => emitToSession(sessionId, e)),
         {
+          partialOf: sessionId,
           maxResultChars: STREAMED_RESULT_MAX,
           onDelta: (event) => broadcast({ type: 'session_stream', sessionId, event }),
           onPassthrough: (event) => emitToSession(sessionId, event),
@@ -1437,15 +1448,16 @@ async function activateConsumers() {
   await dataSync.init();
   bootDataSync();
   syncVendorRepos().catch(err => console.warn('[vendor-sync] error:', (err as Error).message));
+  const lastAliveAt = readHeartbeat();
   recordBootGap();
   startHeartbeat();
-  scheduler.start(broadcast);
+  scheduler.start(broadcast, lastAliveAt);
   startEventDispatcher();
   mountFeatures({ app, requireAuth, broadcast, passive: false });
   // Re-place the SPA catch-all AFTER the promotion's feature mount so newly-added GET routes win.
   registerSpaCatchAll(app, distPath);
   startSidecars().catch(err => console.error('[sidecar] startup error:', err));
-  recoverInterruptedSessions().catch(err => console.error('[recovery] failed:', err));
+  recoverInterruptedSessions().catch(err => console.error('[recovery] failed:', err)).finally(recoverRuns);
 }
 app.post('/internal/activate', async (req, res) => {
   const token = req.headers['x-internal-token'] as string | undefined;
@@ -2130,6 +2142,9 @@ async function recoverInterruptedSessions() {
   console.log(`[recovery] Found ${interrupted.length} interrupted session(s)`);
 
   for (const s of interrupted) {
+    // Its work is on the ledger, with everything needed to finish it as the lane it came from does: see recoverRuns.
+    if (hasOpenRun(s.sessionId)) { setRunStatus(s.sessionId, 'idle'); continue; }
+
     // Scheduler sessions: resume in-place on the SAME conversation (symmetric with web/slack),
     // instead of marking error and letting startup catch-up spawn a fresh convo — that re-fire
     // produced duplicate side-effects (e.g. a second Slack post).
@@ -2166,9 +2181,21 @@ async function recoverInterruptedSessions() {
         role: 'assistant',
         blocks: [{ type: 'text', text: cutoff }],
       });
-      const resumePrompt = 'Your previous response was cut off by a server restart. The partial response has been preserved above. Continue from where you left off, and avoid repeating any side-effects (e.g. messages already sent) that may have completed before the interruption.';
       setRunStatus(s.sessionId, 'idle');
-      const outcome = scheduler.resumeRun(s.scheduleId!, s.sessionId, resumePrompt);
+      const outcome = scheduler.resumeRun(s.scheduleId!, s.sessionId, RESUME_PROMPT);
+      if (!outcome.ok && outcome.reason === 'locked') {
+        // Its script has outlived the server and is still at it: that is this run, so nothing is started beside it.
+        console.log(`[recovery] scheduler session ${s.sessionId.slice(0, 8)} (${s.scheduleId}) — its script is still running, left to finish`);
+        appendMessage(s.sessionId, { id: crypto.randomUUID(), role: 'assistant', blocks: [{ type: 'text', text: 'The server was restarted while this script ran. The script went on by itself; how it ended is not recorded here.' }] });
+        updateScheduledSessionStatus(s.sessionId, 'aborted');
+        continue;
+      }
+      if (!outcome.ok && outcome.reason === 'already-completed') {
+        appendMessage(s.sessionId, { id: crypto.randomUUID(), role: 'assistant', blocks: [{ type: 'text', text: `The server was restarted during this run, but it is done: ${outcome.message}.` }] });
+        updateScheduledSessionStatus(s.sessionId, 'ok');
+        scheduler.clearRunningMarker(s.scheduleId!);
+        continue;
+      }
       if (!outcome.ok) {
         // The refusal is now the EXPECTED outcome after a long outage (stale window / onMissed).
         // Close the session out exactly like the not-resumable branch above — otherwise
@@ -2185,12 +2212,6 @@ async function recoverInterruptedSessions() {
         continue;
       }
       console.log(`[recovery] resuming scheduler session ${s.sessionId.slice(0, 8)} (${s.scheduleId}) in-place`);
-      continue;
-    }
-
-    if (s.sessionId.startsWith('api-')) {
-      console.log(`[recovery] Skip API session ${s.sessionId.slice(0, 12)} — no user waiting`);
-      setRunStatus(s.sessionId, 'idle');
       continue;
     }
 
@@ -2235,7 +2256,7 @@ async function recoverInterruptedSessions() {
         role: 'assistant',
         blocks: [{ type: 'text', text: cutoffText }],
       });
-      prompt = 'Your previous response was cut off by a server restart. The partial response has been preserved above. Continue from where you left off.';
+      prompt = RESUME_PROMPT;
       console.log(`[recovery] Restored partial response (${partialBlocks.length} blocks) for ${s.sessionId.slice(0, 8)}`);
     } else {
       appendMessage(s.sessionId, {
@@ -2243,12 +2264,15 @@ async function recoverInterruptedSessions() {
         role: 'user',
         blocks: [{ type: 'text', text: '[Resumed after server restart]' }],
       });
-      prompt = originalPrompt;
+      // Nothing of it was saved, which is not the same as nothing done: the last seconds before a crash are missing.
+      prompt = `${RESUME_PROMPT}\n\nWhat you were asked:\n${originalPrompt}`;
     }
 
-    if (s.runOrigin === 'slack') {
-      if (!resumeFeatureSession('slack', s, prompt)) {
-        console.warn(`[recovery] slack feature not available to resume ${s.sessionId.slice(0, 8)}`);
+    // A lane answers somewhere of its own (a Slack thread, a mail) and with the rights of whoever wrote there. The web retry
+    // knows neither, so it is for web sessions only.
+    if (s.runOrigin && s.runOrigin !== 'web') {
+      if (!resumeFeatureSession(s.runOrigin, s, prompt)) {
+        console.warn(`[recovery] ${s.runOrigin} feature not available to resume ${s.sessionId.slice(0, 8)}`);
         setRunStatus(s.sessionId, 'idle');
       }
     } else {
@@ -2279,8 +2303,6 @@ async function gracefulShutdown(signal: string, opts: { exit?: boolean } = {}) {
   _draining = true;
   console.log(`[server] ${signal} — draining (up to ${Math.round(DRAIN_MS / 1000)}s)…`);
   setShuttingDown();
-  stopSidecars();
-  stopMcpPool();
 
   for (const ws of activeConnections.keys()) send(ws, { type: 'server_restarting' });
 
@@ -2297,14 +2319,20 @@ async function gracefulShutdown(signal: string, opts: { exit?: boolean } = {}) {
   // mid-write instead of aborted and persisted as a resumable partial. Override with
   // SHRAGA_DRAIN_MS where the manager really does grant longer.
   const deadline = Date.now() + DRAIN_MS;
-  while (Date.now() < deadline) {
-    const running = getActiveLockCount();
-    if (running === 0) break;
-    console.log(`[server] waiting for ${running} active stream(s)…`);
-    await new Promise((r) => setTimeout(r, 2000));
+  for (let running = 0; Date.now() < deadline && getActiveLockCount(); ) {
+    if (running !== getActiveLockCount()) console.log(`[server] waiting for ${running = getActiveLockCount()} active stream(s)…`);
+    await new Promise((r) => setTimeout(r, Math.min(250, deadline - Date.now())));
   }
 
-  console.log(`[server] drain complete — ${getActiveLockCount()} stream(s) still active, closing`);
+  // Whoever is not done now is stopped where they are, and picked up by the next process. Their tools go only after them: with
+  // the MCP servers gone first, a turn that could have finished ran into failing tools instead.
+  const cut = cutRunningTurns();
+  await settled(5_000); // answers that are being delivered, and the last word of the turns just cut
+  if (cut) await new Promise((r) => setTimeout(r, 1_000));
+  flushLivePartials();
+  stopSidecars();
+  stopMcpPool();
+  console.log(`[server] drain complete — ${cut} turn(s) cut off, to be continued after the restart; closing`);
 
   // Batched escalation digests live only in memory: hand them to the owners before exiting. Best-effort, bounded.
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2330,6 +2358,7 @@ async function gracefulShutdown(signal: string, opts: { exit?: boolean } = {}) {
     wss.close();
     sidecarWss.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    setShuttingDown(false); // the host process lives on, and may start a server again
     return;
   }
   server.close(() => process.exit(0));
@@ -2345,15 +2374,15 @@ if (process.env.SHRAGA_INSTALL_SIGNALS !== '0') {
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 
-// Kill orphaned vendor MCP processes from a previous server crash.
-// Only targets processes reparented to init (ppid=1) — safe for multi-tenant.
+// Kill orphaned vendor MCP processes from a previous server crash: those the OS has taken over (ppid 1), of THIS deployment.
+// Read in one go. This was a `pgrep -f … | xargs sh -c …` whose own shells had the pattern in their command line: servers that
+// started together found, multiplied and killed each other's helpers (load 170 on a Mac), and it reached into other installs.
 try {
-  const out = execSync(
-    "pgrep -f 'vendor/mcp-.*--stdio' | xargs -I{} sh -c 'ppid=$(ps -o ppid= -p {} 2>/dev/null | tr -d \" \"); [ \"$ppid\" = \"1\" ] && echo {}' 2>/dev/null || true",
-    { encoding: 'utf-8' },
-  ).trim();
-  if (out) {
-    const pids = out.split('\n').filter(Boolean).map(Number);
+  const vendor = path.join(APP_ROOT, 'vendor/mcp-');
+  const pids = execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 }).split('\n')
+    .map((l) => /^\s*(\d+)\s+1\s+(.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => !!m && m[2]!.includes(vendor) && m[2]!.includes('--stdio')).map((m) => Number(m[1]));
+  if (pids.length) {
     console.log(`[server] killing ${pids.length} orphaned vendor MCP process(es): ${pids.join(',')}`);
     for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch {} }
   }
@@ -2387,7 +2416,7 @@ await new Promise<void>((resolve) => {
     try { selfUpgrade.deliverPendingReport(); }
     catch (err) { console.warn('[self-upgrade] could not deliver report:', (err as Error).message); }
     startSidecars().catch(err => console.error('[sidecar] startup error:', err));
-    recoverInterruptedSessions().catch(err => console.error('[recovery] failed:', err));
+    recoverInterruptedSessions().catch(err => console.error('[recovery] failed:', err)).finally(recoverRuns);
     bootDataSync();
     // The disk MCP catalog is warmed off the turn path by whichever engine consumes it — the CE default
     // (Claude Code) hands MCP servers straight to its SDK and needs no catalog. An add-on engine that

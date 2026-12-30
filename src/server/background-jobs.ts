@@ -363,8 +363,11 @@ function reportPrompt(j: JobRecord): string {
     `Output (tail):`,
     tail || '(no output)',
     ``,
+    ...(j.orphaned ? [
+      `A restart of the server ended this command before it was done. If its result is still needed, find out from the output and from what it changes how far it came, and then start it again (job_start), only for what is missing. Never repeat a part that already took effect.`,
+    ] : []),
     `This is the follow-up that turn promised. If the job was one step of a larger task that is not finished yet (e.g. a scheduled run you declared \`pending\`), CONTINUE that task now from where it left off — do the remaining steps in this turn, and only then close it out (re-declare the run's outcome if it has one). A status report alone does not finish it.`,
-    `If the job WAS the whole task, report the outcome briefly and concretely. Either way, do NOT re-run the command.`,
+    `If the job WAS the whole task, report the outcome briefly and concretely. ${j.orphaned ? '' : 'Either way, do NOT re-run the command.'}`,
   ].join('\n');
 }
 
@@ -423,7 +426,7 @@ async function tryReport(id: string, firstAttemptAt: number): Promise<void> {
     } else {
       const outcome = await wakeSession({
         sessionId: j.sessionId, uid: j.uid, userEmail: j.userEmail,
-        prompt: reportPrompt(j), channel: 'job', title: 'Background job',
+        prompt: reportPrompt(j), channel: 'job', title: 'Background job', id: `wake-${j.id}`,
       });
       if (outcome === 'woke') j.reported = 'woke';
       else {

@@ -486,10 +486,16 @@ export function setAutoApprove(uid: string, value: boolean): void {
 }
 
 let _shuttingDown = false;
-export function setShuttingDown(): void { _shuttingDown = true; flushIndex(); }
+export function setShuttingDown(on = true): void { _shuttingDown = on; if (!on) interrupted.clear(); flushIndex(); }
+export const isShuttingDown = (): boolean => _shuttingDown;
+
+/** Turns the shutdown stopped (turn-cutoff.ts). They stay `running` in the index, which is what recovery looks for. A turn that
+ *  still finishes during the shutdown is not one of them: it goes idle like any other, or it would be done a second time. */
+const interrupted = new Set<string>();
+export function markInterrupted(sessionId: string): void { interrupted.add(sessionId); }
 
 export function setRunStatus(sessionId: string, status: 'running' | 'idle', origin?: 'web' | 'slack' | 'scheduler' | 'gmail' | 'whatsapp', stopReason?: SessionMeta['lastStopReason']): void {
-  if (_shuttingDown && status === 'idle') return;
+  if (status === 'idle' && interrupted.has(sessionId)) return;
   const sessions = loadIndex();
   const s = sessions.find((x) => x.sessionId === sessionId);
   if (!s) return;
@@ -498,8 +504,8 @@ export function setRunStatus(sessionId: string, status: 'running' | 'idle', orig
   if (status === 'idle') {
     s.lastStopReason = stopReason;
     // runRetryCount caps crash-resume loops (interrupt → resume → interrupt). Reaching 'idle' at all
-    // proves this turn was NOT killed by a restart — the guard above drops idle writes during a
-    // drain, and a hard kill never gets here — so the loop is broken and the count starts over.
+    // proves this turn was NOT killed by a restart — the guard above drops the idle write of one that
+    // was, and a hard kill never gets here — so the loop is broken and the count starts over.
     // It used to be reset only on the web path, so Slack and scheduler sessions accumulated it
     // forever: after two interruptions in their whole life they permanently lost auto-resume and
     // every later restart ended at "please send a message to continue".
@@ -565,7 +571,7 @@ export function isSessionLocked(sessionId: string): boolean {
  *  index entries can't go idle mid-drain (and stale entries from a prior crash would stall the
  *  drain for sessions that aren't streaming at all). */
 export function getActiveLockCount(): number {
-  return globalSessionLocks.size;
+  return [...globalSessionLocks.keys()].filter((id) => !interrupted.has(id)).length;
 }
 
 export function replaceSessionLock(sessionId: string, origin: SessionLock['origin'], abortController: AbortController): void {
@@ -676,6 +682,11 @@ export function writePartial(sessionId: string, blocks: ConvBlock[]): void {
   if (!blocks.length) return;
   mkdirSync(CONV_DIR, { recursive: true });
   writeFileSync(path.join(CONV_DIR, `${sessionId}.partial.json`), JSON.stringify({ blocks, ts: Date.now() }));
+}
+
+/** At the end of a shutdown: what every running turn has so far, as of now and not of the last 5 s tick. */
+export function flushLivePartials(): void {
+  for (const [sessionId, collect] of livePartialCollectors) writePartial(sessionId, collect());
 }
 
 export function readPartial(sessionId: string): ConvBlock[] | null {

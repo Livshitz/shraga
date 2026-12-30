@@ -19,7 +19,7 @@ import type { ConvBlock } from './sessions.ts';
 
 /** Events a lane handles itself (transport, control flow) — never a display delta, never forwarded. */
 export const TURN_CONTROL_EVENTS = new Set([
-  'done', 'error', 'permission_request', 'question_request',
+  'done', 'error', 'interrupted', 'permission_request', 'question_request',
   'model_resolved', 'stats', 'session_id', 'session_busy', 'forked',
 ]);
 
@@ -35,6 +35,8 @@ export type StreamDelta =
 export interface TurnStreamHooks {
   onDelta?: (ev: StreamDelta) => void;
   onPassthrough?: (ev: object) => void;
+  /** `consumeStream` only: keep what this session's turn has so far on disk, for the case that a restart cuts it off. */
+  partialOf?: string;
   /** Cap on a tool_result's streamed output. The transcript keeps the full text either way. */
   maxResultChars?: number;
 }

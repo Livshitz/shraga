@@ -172,7 +172,7 @@ async function wakeAgent(p: PollRecord, reason: string): Promise<void> {
   // answer. The tally would then be lost for good (the record is pruned after 7 days). So when no
   // turn ran, deliver the lines we already built — the same raw-report fallback the background-job
   // caller makes. `unreadFallback` above cannot cover this: wake.ts returns before it consults it.
-  const outcome = await wakeSession({ sessionId: p.sessionId, uid: p.uid, userEmail: p.userEmail, prompt, channel: 'poll', title: p.title, unreadFallback: 'Poll closed' });
+  const outcome = await wakeSession({ sessionId: p.sessionId, uid: p.uid, userEmail: p.userEmail, prompt, channel: 'poll', title: p.title, unreadFallback: 'Poll closed', id: `poll-${p.pollId}` });
   if (outcome !== 'woke') {
     console.warn(`${PREFIX} wake for ${p.pollId} returned '${outcome}' — delivering the tally as plain text instead`);
     await deliverToSession({
