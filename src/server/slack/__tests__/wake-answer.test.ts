@@ -34,7 +34,7 @@ test('a woken turn posts once, answer visible and notes boxed; the transcript ke
   expect(posted.length).toBe(1);
   expect(posted[0].get('thread_ts')).toBe('100.1');
   const [box, answer] = JSON.parse(posted[0].get('blocks')!);
-  expect([box.type, box.title.text, box.default_collapsed]).toEqual(['container', 'How I checked', true]);
+  expect([box.type, box.title.text, box.default_collapsed]).toEqual(['container', 'Steps', true]);
   expect(answer.text.text).toBe('The export is ready: 42 rows.');
   expect(JSON.stringify(loadConversation(sessionId))).toContain("I'll read the job's output first.");
 });
